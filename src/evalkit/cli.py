@@ -13,7 +13,12 @@ from rich.console import Console
 from rich.table import Table
 
 from evalkit.adapters import AdapterError, create_adapter
-from evalkit.db import RunRepository, create_db_engine, create_session_factory
+from evalkit.db import (
+    ApiKeyRepository,
+    RunRepository,
+    create_db_engine,
+    create_session_factory,
+)
 from evalkit.diff import (
     DEFAULT_PASS_RATE_THRESHOLD,
     DEFAULT_SCORE_THRESHOLD,
@@ -34,12 +39,17 @@ runs_app = typer.Typer(
     help="Inspect evaluation runs stored in PostgreSQL.",
     no_args_is_help=True,
 )
+keys_app = typer.Typer(
+    help="Manage API keys for the evalkit HTTP service.",
+    no_args_is_help=True,
+)
 app.add_typer(runs_app, name="runs")
+app.add_typer(keys_app, name="keys")
 
 
 @app.callback()
 def _root_callback() -> None:
-    """Keep 'run' and 'runs' as explicit subcommands."""
+    """Keep subcommands explicit."""
 
 
 @contextmanager
@@ -47,6 +57,15 @@ def _open_repository(database_url: str) -> Iterator[RunRepository]:
     engine = create_db_engine(database_url)
     try:
         yield RunRepository(create_session_factory(engine))
+    finally:
+        engine.dispose()
+
+
+@contextmanager
+def _open_api_key_repository(database_url: str) -> Iterator[ApiKeyRepository]:
+    engine = create_db_engine(database_url)
+    try:
+        yield ApiKeyRepository(create_session_factory(engine))
     finally:
         engine.dispose()
 
@@ -472,3 +491,74 @@ def diff(
 
     if fail_on_regression and run_diff.has_regressions:
         raise typer.Exit(code=1)
+
+
+@keys_app.command("create")
+def create_key(
+    name: Annotated[str, typer.Option("--name", "-n", help="Human-readable label for this key.")],
+) -> None:
+    """Create a new API key (plaintext value is printed only once)."""
+    database_url = _require_database_url()
+    with _open_api_key_repository(database_url) as repo:
+        created = repo.create_key(name)
+
+    console = Console()
+    console.print(f"[bold green]Created API key:[/bold green] {created.info.name}")
+    console.print(f"[bold]ID:[/bold] {created.info.id}")
+    console.print(f"[bold]Prefix:[/bold] {created.info.key_prefix}")
+    console.print(f"[bold]Key:[/bold] {created.raw_key}")
+    console.print(
+        "[bold yellow]Save this key now — it is stored hashed and will not be shown again."
+        "[/bold yellow]"
+    )
+
+
+@keys_app.command("list")
+def list_keys(
+    include_revoked: Annotated[
+        bool,
+        typer.Option("--all", help="Include revoked keys."),
+    ] = False,
+) -> None:
+    """List stored API keys (metadata only)."""
+    database_url = _require_database_url()
+    with _open_api_key_repository(database_url) as repo:
+        keys = repo.list_keys(include_revoked=include_revoked)
+
+    console = Console()
+    if not console.is_terminal and console.width < 120:
+        console = Console(width=120)
+    if not keys:
+        console.print("No API keys found.")
+        return
+
+    table = Table(title="evalkit — API Keys")
+    table.add_column("ID", style="cyan", no_wrap=True, min_width=36)
+    table.add_column("Prefix", no_wrap=True)
+    table.add_column("Name")
+    table.add_column("Status", no_wrap=True)
+    table.add_column("Created", no_wrap=True)
+
+    for item in keys:
+        status = "[green]active[/green]" if item.is_active else "[red]revoked[/red]"
+        created_str = item.created_at.strftime("%Y-%m-%d %H:%M UTC")
+        table.add_row(str(item.id), item.key_prefix, item.name, status, created_str)
+    console.print(table)
+
+
+@keys_app.command("revoke")
+def revoke_key(
+    identifier: Annotated[str, typer.Argument(help="API key UUID or visible prefix.")],
+) -> None:
+    """Revoke an existing API key."""
+    database_url = _require_database_url()
+    with _open_api_key_repository(database_url) as repo:
+        revoked = repo.revoke_key(identifier)
+
+    if revoked is None:
+        Console(stderr=True).print(
+            f"[bold red]Error:[/bold red] API key '{identifier}' not found."
+        )
+        raise typer.Exit(code=2)
+
+    Console().print(f"Revoked API key '{revoked.name}' ({revoked.key_prefix}).")

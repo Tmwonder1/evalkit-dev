@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 import evalkit.cli as cli_module
 from evalkit.adapters.mock import MockAdapter
 from evalkit.cli import app
+from evalkit.db.api_keys import ApiKeyInfo, CreatedApiKey
 from evalkit.db.repository import RunSummary
 from evalkit.models.results import CaseResult, RunResult, ScoreResult
 
@@ -298,3 +299,40 @@ def test_cli_diff_table_json_and_fail_on_regression(monkeypatch: pytest.MonkeyPa
     missing = runner.invoke(app, ["diff", str(UUID(int=0)), str(id_b)])
     assert missing.exit_code == 2
     assert "not found" in missing.output
+
+
+def test_cli_keys_create_list_revoke(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@localhost/db")
+    key_id = uuid4()
+    now = datetime(2026, 12, 25, 12, 0, 0, tzinfo=UTC)
+    info = ApiKeyInfo(id=key_id, name="ci", key_prefix="ek_abcdef123", created_at=now)
+    created = CreatedApiKey(info=info, raw_key="ek_abcdef123_secret_value")
+
+    fake_key_repo = MagicMock()
+    fake_key_repo.create_key.return_value = created
+    fake_key_repo.list_keys.return_value = [info]
+    fake_key_repo.revoke_key.side_effect = lambda ident: (
+        info.model_copy(update={"revoked_at": now}) if ident == info.key_prefix else None
+    )
+
+    @contextmanager
+    def fake_open_keys(url: str) -> Iterator[object]:
+        yield fake_key_repo
+
+    monkeypatch.setattr(cli_module, "_open_api_key_repository", fake_open_keys)
+
+    create_res = runner.invoke(app, ["keys", "create", "--name", "ci"])
+    assert create_res.exit_code == 0
+    assert "ek_abcdef123_secret_value" in create_res.output
+
+    list_res = runner.invoke(app, ["keys", "list"])
+    assert list_res.exit_code == 0
+    assert str(key_id) in list_res.output
+    assert "ek_abcdef123" in list_res.output
+
+    revoke_res = runner.invoke(app, ["keys", "revoke", "ek_abcdef123"])
+    assert revoke_res.exit_code == 0
+    assert "Revoked API key" in revoke_res.output
+
+    missing_res = runner.invoke(app, ["keys", "revoke", "missing"])
+    assert missing_res.exit_code == 2

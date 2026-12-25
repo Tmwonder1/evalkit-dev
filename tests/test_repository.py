@@ -11,10 +11,13 @@ from alembic.config import Config
 from sqlalchemy import func, select, text
 
 from evalkit.db import (
+    ApiKeyRepository,
     RunRepository,
     SuiteRecord,
     create_db_engine,
     create_session_factory,
+    generate_api_key,
+    hash_api_key,
     normalize_database_url,
 )
 from evalkit.models.results import CaseResult, RunResult, ScoreResult, TokenUsage
@@ -210,3 +213,45 @@ def test_repository_save_get_list_and_deduplicate_suite(pg_repo: RunRepository) 
     with pg_repo._session_factory() as session:
         suite_count = session.scalar(select(func.count()).select_from(SuiteRecord))
     assert suite_count == 1
+
+
+def test_api_key_generation_and_hashing() -> None:
+    raw, prefix, key_hash = generate_api_key()
+    assert raw.startswith("ek_")
+    assert prefix == raw[:12]
+    assert key_hash == hash_api_key(raw)
+    assert raw not in key_hash
+    assert len(key_hash) == 64
+
+
+def test_api_key_and_lifecycle_repository_roundtrip(pg_repo: RunRepository) -> None:
+    key_repo = ApiKeyRepository(pg_repo._session_factory)
+    created = key_repo.create_key("ci-key")
+    assert key_repo.verify_key(created.raw_key) is not None
+    assert key_repo.verify_key("ek_wrong") is None
+    assert len(key_repo.list_keys()) == 1
+    assert key_repo.revoke_key(created.info.key_prefix) is not None
+    assert key_repo.verify_key(created.raw_key) is None
+    assert key_repo.list_keys() == []
+    assert len(key_repo.list_keys(include_revoked=True)) == 1
+
+    suite = Suite(
+        name="lifecycle-suite",
+        cases=[TestCase(id="c1", prompt="Echo: ok", expected="ok", tags=["smoke"])],
+    )
+    queued = pg_repo.create_queued_run(
+        suite,
+        model="mock",
+        adapter_params={"temperature": 0.0},
+        repeat_count=1,
+    )
+    assert queued.run_id is not None
+    assert queued.status == "queued"
+    assert pg_repo.get_latest_suite_by_name("lifecycle-suite") is not None
+
+    assert pg_repo.update_run_status(queued.run_id, "running") is True
+    assert pg_repo.mark_stale_runs_failed() == 1
+    recovered = pg_repo.get_run(queued.run_id)
+    assert recovered is not None
+    assert recovered.status == "failed"
+    assert recovered.status_reason is not None
