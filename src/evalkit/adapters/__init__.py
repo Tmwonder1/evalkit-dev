@@ -10,9 +10,14 @@ from evalkit.adapters.base import (
 )
 from evalkit.adapters.mock import MockAdapter
 from evalkit.adapters.openai import DEFAULT_MODEL, OpenAIAdapter
+from evalkit.models.results import AdapterParams
 
 
-def create_adapter(model_spec: str) -> ModelAdapter:
+def create_adapter(
+    model_spec: str,
+    *,
+    params: AdapterParams | None = None,
+) -> ModelAdapter:
     """Instantiate a ModelAdapter from a CLI specification string.
 
     Supported formats:
@@ -21,14 +26,14 @@ def create_adapter(model_spec: str) -> ModelAdapter:
       - ``"openai:<model>"``
     """
     if model_spec == "mock":
-        return MockAdapter()
+        return MockAdapter(params=params)
     if model_spec == "openai":
-        return OpenAIAdapter(model=DEFAULT_MODEL)
+        return OpenAIAdapter(model=DEFAULT_MODEL, params=params)
     if model_spec.startswith("openai:"):
         model_name = model_spec.removeprefix("openai:").strip()
         if not model_name:
             raise NonRetryableAdapterError("Model name after 'openai:' cannot be empty")
-        return OpenAIAdapter(model=model_name)
+        return OpenAIAdapter(model=model_name, params=params)
     raise NonRetryableAdapterError(
         f"Unknown model spec '{model_spec}'. Expected 'mock', 'openai', or 'openai:<model>'."
     )

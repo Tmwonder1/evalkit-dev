@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from types import TracebackType
 from typing import Self
 
-from evalkit.models.results import ModelResponse
+from evalkit.models.results import AdapterParams, ModelResponse
 
 
 class AdapterError(Exception):
@@ -28,6 +28,16 @@ class ModelAdapter(ABC):
     @abstractmethod
     def name(self) -> str:
         """Human-readable identifier for this adapter/model pair."""
+
+    @property
+    def model_version(self) -> str | None:
+        """Provider-reported model snapshot/version, if known."""
+        return None
+
+    @property
+    def params(self) -> AdapterParams:
+        """Generation parameters configured on this adapter."""
+        return AdapterParams()
 
     @abstractmethod
     async def generate(self, prompt: str) -> ModelResponse:

@@ -13,7 +13,7 @@ from evalkit.adapters.base import (
     NonRetryableAdapterError,
     RetryableAdapterError,
 )
-from evalkit.models.results import ModelResponse, TokenUsage
+from evalkit.models.results import AdapterParams, ModelResponse, TokenUsage
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_MODEL = "gpt-4o-mini"
@@ -52,6 +52,7 @@ class OpenAIAdapter(ModelAdapter):
         *,
         base_url: str | None = None,
         timeout: float = 30.0,
+        params: AdapterParams | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         api_key = os.environ.get("OPENAI_API_KEY", "").strip()
@@ -62,6 +63,8 @@ class OpenAIAdapter(ModelAdapter):
 
         self._api_key = api_key
         self._model = model
+        self._model_version: str | None = None
+        self._params = params if params is not None else AdapterParams()
         resolved_base = base_url or os.environ.get("OPENAI_BASE_URL") or DEFAULT_BASE_URL
         self._base_url = resolved_base.rstrip("/")
         self._owns_client = client is None
@@ -70,6 +73,14 @@ class OpenAIAdapter(ModelAdapter):
     @property
     def name(self) -> str:
         return f"openai:{self._model}"
+
+    @property
+    def model_version(self) -> str | None:
+        return self._model_version
+
+    @property
+    def params(self) -> AdapterParams:
+        return self._params
 
     async def aclose(self) -> None:
         if self._owns_client:
@@ -84,6 +95,7 @@ class OpenAIAdapter(ModelAdapter):
         body: dict[str, Any] = {
             "model": self._model,
             "messages": [{"role": "user", "content": prompt}],
+            **self._params.to_non_null_dict(),
         }
 
         started = time.perf_counter()
@@ -105,9 +117,14 @@ class OpenAIAdapter(ModelAdapter):
         if not isinstance(payload, dict):
             raise NonRetryableAdapterError("Expected JSON object from OpenAI endpoint")
 
+        reported_model = payload.get("model")
+        if isinstance(reported_model, str) and reported_model:
+            self._model_version = reported_model
+
         return ModelResponse(
             text=_extract_text(payload),
             model=self._model,
+            model_version=self._model_version,
             latency_ms=latency_ms,
             usage=_extract_usage(payload),
             raw=payload,

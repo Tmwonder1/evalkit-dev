@@ -135,3 +135,61 @@ cases:
     )
     with pytest.raises(SuiteLoadError, match="unknown_key"):
         load_suite(extra_field)
+
+
+def test_structured_rubric_json_schema_and_content_hash(tmp_path: Path) -> None:
+    suite_file = tmp_path / "rich.yaml"
+    suite_file.write_text(
+        """
+name: rich-suite
+cases:
+  - id: schema-case
+    prompt: "Return JSON"
+    scorer: json_schema
+    json_schema:
+      type: object
+      properties:
+        answer:
+          type: string
+      required: [answer]
+  - id: judge-case
+    prompt: "Explain TCP"
+    scorer:
+      type: llm_judge
+      pass_threshold: 0.8
+      judge_model: mock
+      prompt_version: v1
+    rubric:
+      - name: accuracy
+        description: Facts are accurate.
+        weight: 2.0
+      - name: clarity
+        description: Explanation is easy to follow.
+        weight: 1.0
+""",
+        encoding="utf-8",
+    )
+    s1 = load_suite(suite_file)
+    s2 = load_suite(suite_file)
+    assert s1.content_hash() == s2.content_hash()
+    assert len(s1.content_hash()) == 64
+    assert s1.cases[0].json_schema is not None
+    assert isinstance(s1.cases[1].rubric, list)
+    assert s1.cases[1].rubric[0].weight == 2.0
+    assert s1.resolve_scorer(s1.cases[1]).pass_threshold == 0.8
+
+
+def test_empty_rubric_list_rejected(tmp_path: Path) -> None:
+    bad_file = tmp_path / "empty_rubric.yaml"
+    bad_file.write_text(
+        """
+name: bad
+cases:
+  - id: c1
+    prompt: "p"
+    rubric: []
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(SuiteLoadError, match="at least one criterion"):
+        load_suite(bad_file)

@@ -12,6 +12,7 @@ from evalkit.adapters import (
     RetryableAdapterError,
     create_adapter,
 )
+from evalkit.models.results import AdapterParams
 
 
 async def test_mock_adapter_responses_default_and_echo() -> None:
@@ -127,3 +128,47 @@ def test_create_adapter_factory(monkeypatch: pytest.MonkeyPatch) -> None:
 
     with pytest.raises(NonRetryableAdapterError, match="Unknown model spec"):
         create_adapter("unknown-provider")
+
+
+async def test_mock_adapter_responses_sequence_and_version() -> None:
+    adapter = MockAdapter(
+        responses_sequence={"q": ["first", "second", "third"]},
+        model_version="mock-2.0",
+        params=AdapterParams(temperature=0.7, seed=42),
+    )
+    assert adapter.model_version == "mock-2.0"
+    assert adapter.params.seed == 42
+    assert (await adapter.generate("q")).text == "first"
+    assert (await adapter.generate("q")).text == "second"
+    assert (await adapter.generate("q")).text == "third"
+    # Holds final entry once exhausted
+    assert (await adapter.generate("q")).text == "third"
+
+
+async def test_openai_adapter_forwards_params_and_captures_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        assert body["temperature"] == 0.2
+        assert body["max_tokens"] == 128
+        assert body["seed"] == 7
+        return httpx.Response(
+            200,
+            json={
+                "model": "gpt-4o-mini-2026-01-01",
+                "choices": [{"message": {"content": "ok"}}],
+            },
+        )
+
+    params = AdapterParams(temperature=0.2, max_tokens=128, seed=7)
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client,
+        OpenAIAdapter(model="gpt-4o-mini", params=params, client=client) as adapter,
+    ):
+        response = await adapter.generate("hi")
+
+    assert response.model_version == "gpt-4o-mini-2026-01-01"
+    assert adapter.model_version == "gpt-4o-mini-2026-01-01"

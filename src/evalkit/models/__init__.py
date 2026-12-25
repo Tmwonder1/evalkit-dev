@@ -1,13 +1,28 @@
 """Pydantic schemas for evalkit suites, cases, and results."""
 
-from evalkit.models.results import CaseResult, ModelResponse, RunResult, ScoreResult, TokenUsage
-from evalkit.models.suite import ScorerConfig, ScorerType, Suite, TestCase
+from evalkit.models.results import (
+    AdapterParams,
+    CaseResult,
+    CaseSummary,
+    ModelResponse,
+    RunResult,
+    RunStatus,
+    ScoreResult,
+    ScoreStatus,
+    TokenUsage,
+)
+from evalkit.models.suite import RubricCriterion, ScorerConfig, ScorerType, Suite, TestCase
 
 __all__ = [
+    "AdapterParams",
     "CaseResult",
+    "CaseSummary",
     "ModelResponse",
+    "RubricCriterion",
     "RunResult",
+    "RunStatus",
     "ScoreResult",
+    "ScoreStatus",
     "ScorerConfig",
     "ScorerType",
     "Suite",
