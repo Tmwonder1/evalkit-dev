@@ -273,6 +273,11 @@ class RunRepository:
                     expected=case.expected,
                     rubric=rubric_payload,
                     json_schema=case.json_schema,
+                    code_test=(
+                        case.code_test.model_dump(mode="json")
+                        if case.code_test is not None
+                        else None
+                    ),
                     tags=list(case.tags),
                     scorer_config=suite.resolve_scorer(case).model_dump(mode="json"),
                 )

@@ -1,0 +1,78 @@
+name: coding-python-sandbox
+description: Sandboxed Python code-execution cases verifying pass, fail, timeout, and no-network limits.
+default_scorer: code_exec
+
+cases:
+  - id: add-numbers
+    prompt: |
+      Echo: ```python
+      def add(a: int, b: int) -> int:
+          return a + b
+      ```
+    code_test:
+      language: python
+      timeout_seconds: 5.0
+      tests: |
+        from solution import add
+
+        def test_positive():
+            assert add(2, 3) == 5
+
+        def test_negative():
+            assert add(-1, 1) == 0
+    tags: [python, passing]
+
+  - id: buggy-multiply
+    prompt: |
+      Echo: ```python
+      def multiply(a: int, b: int) -> int:
+          return a + b
+      ```
+    code_test:
+      language: python
+      timeout_seconds: 5.0
+      tests: |
+        from solution import multiply
+
+        def test_zero():
+            assert multiply(0, 0) == 0
+
+        def test_positive():
+            assert multiply(3, 4) == 12
+    tags: [python, failing]
+
+  - id: infinite-loop
+    prompt: |
+      Echo: ```python
+      def run():
+          while True:
+              pass
+      ```
+    code_test:
+      language: python
+      timeout_seconds: 1.5
+      tests: |
+        from solution import run
+
+        def test_terminates():
+            run()
+    tags: [python, security, timeout]
+
+  - id: blocked-network
+    prompt: |
+      Echo: ```python
+      import socket
+
+      def fetch():
+          with socket.create_connection(("1.1.1.1", 80), timeout=1):
+              return True
+      ```
+    code_test:
+      language: python
+      timeout_seconds: 5.0
+      tests: |
+        from solution import fetch
+
+        def test_network_call():
+            assert fetch() is True
+    tags: [python, security, network]
