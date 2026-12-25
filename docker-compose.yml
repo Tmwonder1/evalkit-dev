@@ -16,5 +16,26 @@ services:
       timeout: 5s
       retries: 5
 
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-evalkit}:${POSTGRES_PASSWORD:-evalkit}@postgres:5432/${POSTGRES_DB:-evalkit}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      EVALKIT_RATE_LIMIT_PER_SEC: ${EVALKIT_RATE_LIMIT_PER_SEC:-5.0}
+      EVALKIT_RATE_LIMIT_BURST: ${EVALKIT_RATE_LIMIT_BURST:-20.0}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    command:
+      - sh
+      - -c
+      - alembic upgrade head && exec uvicorn evalkit.api.app:create_app_from_env --factory --host 0.0.0.0 --port 8000
+
 volumes:
   postgres_data:

@@ -52,5 +52,54 @@ jobs:
       - name: Type-check with mypy
         run: mypy src
 
-      - name: Run tests (including Postgres and Docker sandbox)
-        run: pytest
+      - name: Run tests with coverage (including Postgres and Docker sandbox)
+        run: pytest --cov=evalkit --cov-report=term-missing --cov-report=xml
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    needs: check
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build API Docker image
+        run: docker build -t evalkit-api:ci .
+
+      - name: Start Postgres and API containers
+        run: |
+          docker network create evalkit-smoke
+          docker run -d --name smoke-pg --network evalkit-smoke \
+            -e POSTGRES_USER=evalkit \
+            -e POSTGRES_PASSWORD=evalkit \
+            -e POSTGRES_DB=evalkit \
+            postgres:16-alpine
+          for i in $(seq 1 30); do
+            docker exec smoke-pg pg_isready -U evalkit -d evalkit && break
+            sleep 1
+          done
+          docker run -d --name smoke-api --network evalkit-smoke \
+            -p 8000:8000 \
+            -e DATABASE_URL=postgresql+psycopg://evalkit:evalkit@smoke-pg:5432/evalkit \
+            evalkit-api:ci \
+            sh -c "alembic upgrade head && exec uvicorn evalkit.api.app:create_app_from_env --factory --host 0.0.0.0 --port 8000"
+
+      - name: Smoke test /health and /ready
+        run: |
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8000/health && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8000/health
+          curl -sf http://127.0.0.1:8000/ready
+
+      - name: Clean up smoke containers
+        if: always()
+        run: |
+          docker rm -f smoke-api smoke-pg || true
+          docker network rm evalkit-smoke || true

@@ -1,22 +1,27 @@
 # evalkit
 
+![coverage](https://img.shields.io/badge/coverage-83%25-brightgreen)
+![python](https://img.shields.io/badge/python-3.12%2B-blue)
+![license](https://img.shields.io/badge/license-MIT-green)
+
+> *Coverage badge reflects the locally measured suite (**83%** total across `src/evalkit`, with Postgres and Docker integration tests skipped locally). GitHub Actions CI runs those integration tests too and uploads `coverage.xml`.*
+
 An open-source LLM evaluation and regression-testing tool.
 
-Users define test suites in YAML containing prompts, expected outputs, JSON schemas, weighted rubrics, or sandboxed Python code tests. `evalkit` runs suites asynchronously against one or more LLM adapters, scores outputs with pluggable scorers, repeats cases to surface flakiness, persists runs to PostgreSQL, and diffs runs to flag regressions.
+Users define test suites in YAML containing prompts, expected outputs, JSON schemas, weighted rubrics, or sandboxed Python code tests. `evalkit` runs suites asynchronously against one or more LLM adapters, scores outputs with pluggable scorers, repeats cases to surface flakiness, persists runs to PostgreSQL, diffs runs to flag regressions, renders Markdown/HTML reports, and exposes a FastAPI `/v1` service.
 
-> **Status:** Milestone 3 — suite schema, YAML loader, model adapters (`mock`, `openai`), structured scorers (`exact_match`, `regex`, `json_schema`, versioned `llm_judge`, sandboxed `code_exec`), async runner with retry/concurrency/repeats/flakiness detection, SQLAlchemy 2.x + Alembic PostgreSQL persistence, run diffing (`evalkit diff`), CLI, tests, and CI. FastAPI service and HTML reports are out of scope for now.
+See [docs/architecture.md](docs/architecture.md) for the full system diagram, [CHANGELOG.md](CHANGELOG.md) for release notes, and [docs/RELEASING.md](docs/RELEASING.md) for the `v0.1.0` release checklist.
 
 ## Quickstart
 
 ### Prerequisites
 - Python 3.12+
 - `uv` (recommended) or `pip`
-- Docker (for local PostgreSQL and sandboxed `code_exec` scoring)
+- Docker (for PostgreSQL, the API container stack, and sandboxed `code_exec` scoring)
 
-### Setup
+### Local CLI Setup
 
 ```bash
-# Create virtual environment and install in editable mode with dev tools
 uv venv --python 3.12
 uv pip install -e ".[dev]"
 
@@ -26,60 +31,108 @@ uv pip install -e ".[dev]"
 # pip install -e ".[dev]"
 ```
 
-### Start local PostgreSQL and run migrations
+### Start API + PostgreSQL with Docker Compose
 
 ```bash
-docker compose up -d
+docker compose up --build -d
 
-export DATABASE_URL="postgresql+psycopg://evalkit:evalkit@localhost:5432/evalkit"
-# PowerShell:
-# $env:DATABASE_URL = "postgresql+psycopg://evalkit:evalkit@localhost:5432/evalkit"
-
-alembic upgrade head
+# Verify liveness and DB readiness
+curl -sf http://localhost:8000/health
+curl -sf http://localhost:8000/ready
 ```
 
-### Run evaluation suites
+### Create an API Key (Auth Setup)
+
+Keys are stored as SHA-256 hashes (never plaintext). The raw key is printed once on creation:
+
+```bash
+# Inside Docker Compose:
+docker compose exec api evalkit keys create --name dev
+
+# Or locally with DATABASE_URL set:
+export DATABASE_URL="postgresql+psycopg://evalkit:evalkit@localhost:5432/evalkit"
+evalkit keys create --name dev
+evalkit keys list
+evalkit keys revoke <key-id-or-prefix>
+```
+
+### HTTP Service (API) Quickstart
+
+```bash
+export EVALKIT_API_KEY="ek_..."
+
+# 1. Start a run asynchronously (202 Accepted)
+RUN_ID=$(curl -sf -X POST http://localhost:8000/v1/runs \
+  -H "Authorization: Bearer $EVALKIT_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "mock",
+    "repeat": 3,
+    "concurrency": 4,
+    "suite": {
+      "name": "smoke",
+      "cases": [
+        {"id": "hello", "prompt": "Echo: hello", "expected": "hello", "tags": ["smoke"]}
+      ]
+    }
+  }' | python -c "import sys, json; print(json.load(sys.stdin)['run_id'])")
+
+# 2. Poll run status until succeeded/failed/cancelled
+curl -sf "http://localhost:8000/v1/runs/$RUN_ID" \
+  -H "Authorization: Bearer $EVALKIT_API_KEY"
+
+# 3. List runs with filters and pagination
+curl -sf "http://localhost:8000/v1/runs?suite=smoke&model=mock&status=succeeded&limit=20&offset=0" \
+  -H "Authorization: Bearer $EVALKIT_API_KEY"
+
+# 4. Paginate per-case results
+curl -sf "http://localhost:8000/v1/runs/$RUN_ID/results?limit=50&offset=0" \
+  -H "Authorization: Bearer $EVALKIT_API_KEY"
+
+# 5. Fetch self-contained HTML or Markdown report
+curl -sf "http://localhost:8000/v1/runs/$RUN_ID/report?format=html" \
+  -H "Authorization: Bearer $EVALKIT_API_KEY" -o report.html
+
+# 6. Diff two runs (exact parity with evalkit diff --format json)
+curl -sf "http://localhost:8000/v1/diff?base=$BASE_RUN_ID&head=$RUN_ID" \
+  -H "Authorization: Bearer $EVALKIT_API_KEY"
+
+# 7. Cancel an in-flight run
+curl -sf -X POST "http://localhost:8000/v1/runs/$RUN_ID/cancel" \
+  -H "Authorization: Bearer $EVALKIT_API_KEY"
+```
+
+### CLI Usage
 
 ```bash
 # Deterministic local run (no API key required)
 evalkit run suites/examples/basic.yaml --model mock
-
-# JSON Schema validation example
 evalkit run suites/examples/json_schema.yaml --model mock
+evalkit run suites/examples/basic.yaml --model mock --repeat 3
 
-# Sandboxed Python code-execution example (requires Docker daemon)
+# Sandboxed Python code execution (requires Docker daemon)
 docker pull python:3.12-slim
 evalkit run suites/examples/coding_python.yaml --model mock
 
-# Repeat each case 3 times to compute pass rate, score variance, and flaky flags
-evalkit run suites/examples/basic.yaml --model mock --repeat 3
-
-# Force saving / skipping persistence (defaults to saving when DATABASE_URL is set)
+# Save/skip PostgreSQL persistence (auto-saves when DATABASE_URL is set)
 evalkit run suites/examples/basic.yaml --model mock --save
 evalkit run suites/examples/basic.yaml --model mock --no-save
 
-# Against an OpenAI-compatible provider with generation params and LLM judge
-export OPENAI_API_KEY="sk-..."
-# Optional: export OPENAI_BASE_URL="https://api.openai.com/v1"
-evalkit run suites/examples/basic.yaml --model openai:gpt-4o-mini --temperature 0 --max-tokens 256 --seed 42
-evalkit run my_rubric_suite.yaml --model openai:gpt-4o-mini --judge-model openai:gpt-4o-mini
-```
-
-### Inspect stored runs and diff for regressions
-
-```bash
+# Inspect stored runs
 evalkit runs list
-evalkit runs list --suite basic-exact-match --limit 10
 evalkit runs show <run_id>
 
-# Compare baseline run A against candidate run B
-evalkit diff <run_a_id> <run_b_id>
-evalkit diff <run_a_id> <run_b_id> --score-threshold 0.05 --pass-rate-threshold 0.05
-evalkit diff <run_a_id> <run_b_id> --format json
-evalkit diff <run_a_id> <run_b_id> --fail-on-regression
+# Generate Markdown or self-contained HTML reports
+evalkit report <run_id> --format html --out report.html
+evalkit report <run_id> --format md --base <baseline_run_id> --out report.md
+
+# Diff runs and gate CI on regressions
+evalkit diff <base_run_id> <head_run_id> --format table
+evalkit diff <base_run_id> <head_run_id> --format json
+evalkit diff <base_run_id> <head_run_id> --score-threshold 0.05 --pass-rate-threshold 0.05 --fail-on-regression
 ```
 
-#### Example CI regression gate
+#### Example CI Regression Gate
 
 ```yaml
 - name: Gate PR on eval regressions
@@ -93,77 +146,46 @@ evalkit diff <run_a_id> <run_b_id> --fail-on-regression
       --fail-on-regression
 ```
 
-Exit codes: `0` on success (or no regressions), `1` when one or more cases fail/error (or regressions exist with `--fail-on-regression`), `2` for invalid inputs, missing `DATABASE_URL`, unknown run IDs, or adapter errors.
+Exit codes: `0` on success (or no regressions), `1` when cases fail/error (or regressions exist with `--fail-on-regression`), `2` for invalid inputs, missing `DATABASE_URL`, unknown IDs, or adapter errors.
 
 ## Code-Execution Sandbox
 
-`code_exec` extracts Python code from model output (preferring `python`/`py`/`python3` fenced blocks, then untagged fences, then valid unfenced Python statements) and executes it against the case's tests inside a throwaway `python:3.12-slim` Docker container with:
-
-- `--network none` (no external network access)
-- `--read-only` root filesystem + `--tmpfs /tmp:rw,noexec,nosuid,size=64m`
-- Dedicated temp directory mounted read-only at `/workspace:ro` and removed after every attempt
-- `--user 65534:65534` (non-root), `--cap-drop ALL`, `--security-opt no-new-privileges:true`
-- `--cpus`, `--memory` + equal `--memory-swap` (no swap), `--pids-limit`
-- Wall-clock timeout with forced `docker rm -f` cleanup and 64 KiB cap per output stream
-- Zero `shell=True` and zero model output interpolated into CLI arguments
-
-Distinct statuses are reported for `no_code_found`, `timeout`, `oom`, `sandbox_error`, and ordinary `fail` (with passed/failed test counts and truncated stdout/stderr).
+`code_exec` extracts Python code from model output (`python`/`py`/`python3` fences, untagged fences, or valid unfenced statements) and runs it inside a throwaway `python:3.12-slim` Docker container with `--network none`, `--read-only` root FS, `--tmpfs /tmp:rw,noexec,nosuid,size=64m`, `--user 65534:65534`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`, CPU/memory/PID caps, wall-clock timeout with forced `docker rm -f`, 64 KiB output caps, and zero `shell=True` or command interpolation.
 
 ### Sandbox Limitations
 
-Standard Docker containers provide defense-in-depth process and namespace isolation, **not** a hardware VM boundary. This sandbox does **not** protect against:
-
-- Linux kernel privilege-escalation vulnerabilities (since containers share the host kernel; use gVisor, Kata Containers, or Firecracker microVMs for hostile multi-tenant workloads)
-- Side-channel attacks (e.g., CPU timing/cache attacks) or container-runtime bugs in Docker itself
-- Disk/host exhaustion if a user configures very large resource limits or runs excessive parallel sandboxes without tuning `--concurrency`
-- Pulling untrusted base images — always pin trusted, digested images in production
+Standard Docker containers share the host Linux kernel and do **not** provide a hardware VM boundary (use gVisor, Kata Containers, or Firecracker microVMs for hostile multi-tenant workloads). They also do not defend against CPU/cache side channels, Docker runtime vulnerabilities, or disk/memory exhaustion if excessively high limits or concurrency are configured.
 
 ## Development Checks
 
 ```bash
 ruff check .
 mypy src
-pytest
-```
-
-Postgres tests (`test_migrations.py`, `test_repository.py`) run when `TEST_DATABASE_URL` or `DATABASE_URL` points to a reachable PostgreSQL instance. Docker sandbox limit tests (`@pytest.mark.docker`) run when a Docker daemon is available. Both skip cleanly otherwise and run automatically in GitHub Actions CI.
-
-## Architecture Overview
-
-```text
-suites/*.yaml
-   │
-   ▼
-loader.py        ──▶ Pydantic Suite / TestCase models (+ content_hash, code_test)
-   │
-   ▼
-runner/engine.py ──▶ asyncio.Semaphore + runner/retry.py + repeat execution
-   │                    ├── adapters/  (ModelAdapter ABC, MockAdapter, OpenAIAdapter)
-   │                    ├── scorers/   (exact_match, regex, json_schema, llm_judge, code_exec)
-   │                    └── sandbox/   (SandboxRunner ABC, FakeSandboxRunner, DockerSandboxRunner)
-   ▼
-models/results.py ─▶ RunResult / CaseResult / CaseSummary (pass rate, variance, flaky flag)
-   │
-   ├──▶ diff.py     ──▶ RunDiff (regression, improvement, newly_flaky, error_in_one_run, unchanged)
-   ├──▶ cli.py      ──▶ Rich tables / JSON (run, runs list, runs show, diff)
-   └──▶ db/         ──▶ SQLAlchemy 2.x ORM + Alembic migrations (0001, 0002) + RunRepository
+pytest --cov=evalkit --cov-report=term-missing
 ```
 
 ## Design Decisions
 
-Design decisions are documented here as each milestone component is built.
+- **Packaging & layout:** `src/evalkit` layout with `hatchling`, strict `mypy` targeting Python 3.12, and `ruff` linting (`E`, `F`, `I`, `UP`, `B`, `SIM`, `RUF`).
+- **Strict Pydantic schemas:** `Suite`, `TestCase`, and `ScorerConfig` set `extra="forbid"` so YAML typos fail fast with field-path errors.
+- **`httpx` OpenAI-compatible adapter vs. provider SDK:** Lean dependencies, full control over HTTP status classification for our own retry layer, and compatibility with OpenAI, OpenRouter, Ollama, and vLLM.
+- **Async scorer interface with structured context:** `Scorer.score(case, response)` receives the full `TestCase` and `ModelResponse`, fitting `exact_match`, `regex`, `json_schema`, `llm_judge`, and `code_exec` uniformly.
+- **Custom async retry helper vs. `tenacity`:** Small typed helper with jitter and injectable `sleep` for deterministic backoff tests.
+- **Full raw outputs & `JSONB` config:** `results.raw_output` is stored as unbounded PostgreSQL `TEXT` so historical runs can be re-scored; `adapter_params` and `code_test` use `JSONB` to evolve without repeated migrations.
+- **Judge retries & `scoring_error` semantics:** Only transient adapter errors are retried; malformed JSON, refusals, out-of-range scores, and exhausted timeouts emit explicit `status="scoring_error"` with `score=None`.
+- **Docker CLI (`create_subprocess_exec`) vs. Docker SDK:** Zero extra dependencies, native async timeout cancellation, exact 1:1 security flags, and clean `docker inspect` + `docker rm -f` lifecycle without `shell=True`.
+- **One throwaway container per attempt vs. reused pool:** Guarantees zero cross-case state leakage or lingering processes.
+- **Fixed delta regression threshold (`0.05`) vs. statistical tests:** Small eval repeat counts (`N = 1..5`) lack statistical power; fixed deltas are transparent and predictable in CI.
+- **In-process `asyncio` worker vs. external queue:** Keeps v0.1.0 deployment to API + Postgres only, while isolating lifecycle behind `RunWorker` so a queue backend (Celery/RQ/Arq) can replace it later.
+- **Sync SQLAlchemy (`psycopg` v3) via threadpool vs. async DB driver in FastAPI:** Reuses `RunRepository` and `ApiKeyRepository` directly via `run_in_threadpool` with zero duplicated SQL/ORM code and a single driver across CLI, Alembic, and API.
+- **Offset vs. cursor pagination:** Simple for `curl`/CLI consumers and provides exact `total` counts; cursor pagination can be added if run counts reach millions.
+- **Hashed API keys & in-memory token bucket:** Keys use `SHA-256` + `hmac.compare_digest` (`ek_...`, never stored in plaintext). Rate limiting uses a per-key in-process token bucket that must move to Redis for multi-replica deployments.
+- **Self-contained escaped HTML reports:** Jinja2 `autoescape=True` with inline CSS and zero external assets prevents XSS from malicious model outputs and works completely offline.
 
-- **Packaging & layout:** `src/evalkit` layout with `hatchling` build backend, strict `mypy` targeting Python 3.12, and `ruff` linting (`E`, `F`, `I`, `UP`, `B`, `SIM`, `RUF`).
-- **Local database readiness:** `docker-compose.yml` provisions PostgreSQL 16 with a healthcheck and named volume.
-- **Strict Pydantic suite schemas:** `Suite`, `TestCase`, and `ScorerConfig` set `extra="forbid"` so typos in YAML fail fast with field-path errors rather than being silently ignored.
-- **Suite default scorer + per-case override:** Suites define an optional `default_scorer` (defaulting to `exact_match`, accepting either string shorthand or a full config mapping), and individual cases can override it.
-- **`httpx` OpenAI-compatible adapter vs. provider SDK:** `OpenAIAdapter` calls `/chat/completions` directly via `httpx.AsyncClient` using `OPENAI_API_KEY` (and optional `OPENAI_BASE_URL`) for lean dependencies and full control over retry classification.
-- **Async scorer interface with structured context:** `Scorer.score(case, response)` is async and receives the full `TestCase` and `ModelResponse` objects so sync scorers, LLM-as-judge, and sandboxed code execution share one contract.
-- **Custom async retry helper vs. `tenacity`:** `runner/retry.py` implements a small, typed exponential-backoff helper with jitter and injectable `sleep` for deterministic tests and zero extra dependencies.
-- **Full raw outputs vs. truncation:** `results.raw_output` is stored as unbounded PostgreSQL `TEXT` so historical runs can always be re-scored.
-- **`JSONB` for `adapter_params` and `code_test`:** Avoids repeated migrations as provider parameters and language configs evolve while staying queryable in Postgres.
-- **Sync SQLAlchemy 2.x + `psycopg[binary]` vs. `asyncpg`:** Persistence happens once after `SuiteRunner.run()` completes, keeping `RunRepository`, Alembic migrations, and tests simple.
-- **Judge retries & `scoring_error` semantics:** `LLMJudgeScorer` retries only transient `RetryableAdapterError` failures; malformed JSON, refusals, missing criteria, out-of-range scores, and exhausted timeouts produce explicit `scoring_error` with `score=None`.
-- **Docker CLI (`create_subprocess_exec`) vs. Docker Python SDK:** Zero extra dependencies, native async timeout cancellation, exact 1:1 security flags, and clean `docker inspect` (for `OOMKilled`) + `docker rm -f` lifecycle without `shell=True`.
-- **One throwaway container per attempt vs. reused pool:** Guarantees zero cross-case state leakage, lingering processes, or filesystem contamination from untrusted code.
-- **Fixed delta regression threshold (`0.05`) vs. statistical tests:** Small eval repeat counts (`N = 1..5`) lack statistical power for hypothesis tests; configurable fixed deltas (`--score-threshold`, `--pass-rate-threshold`) are transparent and predictable in CI.
+## Known Limitations
+
+- **Single-process worker:** In-flight API runs live in one process's memory and cannot resume after a crash (startup recovery marks stuck `running`/`queued` runs as `failed` with a clear reason).
+- **In-memory rate limiting:** Token buckets are not shared across multiple API replicas (requires Redis to scale horizontally).
+- **Offset pagination:** Deep offsets scan preceding rows on very large tables.
+- **Single-tenant API keys:** No multi-user accounts, RBAC, or per-key suite scoping.
+- **Python-only sandbox:** Only Python is supported in `code_exec`, and standard Docker containers share the host Linux kernel (see Sandbox Limitations above).
