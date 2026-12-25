@@ -19,7 +19,7 @@ class TokenBucketLimiter:
         self,
         *,
         rate_per_sec: float = 5.0,
-        burst: float = 10.0,
+        burst: float = 20.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._rate = rate_per_sec

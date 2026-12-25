@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -125,6 +126,44 @@ def test_get_scorer_returns_code_exec_scorer() -> None:
     assert isinstance(scorer, CodeExecScorer)
 
 
+async def test_docker_execute_writes_world_readable_workspace() -> None:
+    import os
+    import stat
+
+    observed_modes: dict[str, int] = {}
+
+    class _FakeProc:
+        returncode = 0
+        stdout = None
+        stderr = None
+
+        async def wait(self) -> int:
+            return 0
+
+    async def _fake_exec(*cmd: str, **kwargs: object) -> _FakeProc:
+        if cmd[1] == "run":
+            mount_arg = cmd[cmd.index("-v") + 1]
+            workdir = Path(mount_arg.rsplit(":", 2)[0])
+            observed_modes["dir"] = stat.S_IMODE(os.stat(workdir).st_mode)
+            for name in ("solution.py", "test_solution.py", "_evalkit_runner.py"):
+                observed_modes[name] = stat.S_IMODE(os.stat(workdir / name).st_mode)
+        return _FakeProc()
+
+    runner = DockerSandboxRunner()
+    with patch(
+        "evalkit.sandbox.docker.asyncio.create_subprocess_exec",
+        new=AsyncMock(side_effect=_fake_exec),
+    ):
+        res = await runner.execute(
+            SandboxRequest(code="x = 1\n", tests="def test_ok(): pass\n", timeout_seconds=2.0)
+        )
+
+    assert res.outcome == "ok"
+    assert observed_modes["dir"] & 0o444 == 0o444
+    for name in ("solution.py", "test_solution.py", "_evalkit_runner.py"):
+        assert observed_modes[name] & 0o444 == 0o444
+
+
 @pytest.mark.docker
 @pytest.mark.skipif(not is_docker_available(), reason="Docker daemon is not available")
 async def test_docker_sandbox_enforces_limits() -> None:
@@ -138,7 +177,9 @@ async def test_docker_sandbox_enforces_limits() -> None:
             timeout_seconds=5.0,
         )
     )
-    assert ok.outcome == "ok"
+    assert ok.outcome == "ok", (
+        f"stdout={ok.stdout!r} stderr={ok.stderr!r} error={ok.error_message!r}"
+    )
     assert ok.tests_passed == 1
     assert ok.tests_failed == 0
 
@@ -150,7 +191,10 @@ async def test_docker_sandbox_enforces_limits() -> None:
             timeout_seconds=1.5,
         )
     )
-    assert timeout_res.outcome == "timeout"
+    assert timeout_res.outcome == "timeout", (
+        f"stdout={timeout_res.stdout!r} stderr={timeout_res.stderr!r} "
+        f"error={timeout_res.error_message!r}"
+    )
 
     # Memory limit (OOM)
     oom_res = await runner.execute(
@@ -161,7 +205,9 @@ async def test_docker_sandbox_enforces_limits() -> None:
             memory_mb=64,
         )
     )
-    assert oom_res.outcome == "oom"
+    assert oom_res.outcome == "oom", (
+        f"stdout={oom_res.stdout!r} stderr={oom_res.stderr!r} error={oom_res.error_message!r}"
+    )
 
     # Network blocked
     net_res = await runner.execute(

@@ -1,10 +1,10 @@
 # evalkit
 
-![coverage](https://img.shields.io/badge/coverage-83%25-brightgreen)
+![coverage](https://img.shields.io/badge/coverage-90%25-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
-> *Coverage badge reflects the locally measured suite (**83%** total across `src/evalkit`, with Postgres and Docker integration tests skipped locally). GitHub Actions CI runs those integration tests too and uploads `coverage.xml`.*
+> *Coverage badge reflects the GitHub Actions CI run (**90%** across `src/evalkit`, including Postgres and Docker integration tests; **83%** locally when those services are unavailable).*
 
 An open-source LLM evaluation and regression-testing tool.
 

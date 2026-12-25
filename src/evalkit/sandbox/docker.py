@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import tempfile
 import time
@@ -232,9 +233,17 @@ class DockerSandboxRunner(SandboxRunner):
 
         with tempfile.TemporaryDirectory(prefix="evalkit-sbx-") as tmpdir_str:
             workdir = Path(tmpdir_str)
-            (workdir / "solution.py").write_text(request.code, encoding="utf-8")
-            (workdir / "test_solution.py").write_text(request.tests, encoding="utf-8")
-            (workdir / "_evalkit_runner.py").write_text(_HARNESS_SCRIPT, encoding="utf-8")
+            # Ensure non-root UID 65534 (nobody) inside the read-only bind mount can read files.
+            os.chmod(workdir, 0o755)
+            files_to_write = {
+                "solution.py": request.code,
+                "test_solution.py": request.tests,
+                "_evalkit_runner.py": _HARNESS_SCRIPT,
+            }
+            for filename, content in files_to_write.items():
+                file_path = workdir / filename
+                file_path.write_text(content, encoding="utf-8")
+                os.chmod(file_path, 0o644)
 
             cmd = self._build_command(
                 container_name=container_name,

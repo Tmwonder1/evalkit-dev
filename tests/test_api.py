@@ -231,6 +231,7 @@ def test_health_ready_and_auth_failures() -> None:
         api_key_repo=key_repo,
         adapter_factory=lambda spec, params=None: MockAdapter(params=params),
         sandbox_factory=FakeSandboxRunner,
+        rate_limiter=TokenBucketLimiter(rate_per_sec=100.0, burst=100.0),
     )
     with TestClient(app) as client:
         assert client.get("/health").status_code == 200
@@ -292,6 +293,7 @@ def test_run_lifecycle_pagination_filters_diff_and_reports() -> None:
         api_key_repo=key_repo,
         adapter_factory=lambda spec, params=None: MockAdapter(params=params),
         sandbox_factory=FakeSandboxRunner,
+        rate_limiter=TokenBucketLimiter(rate_per_sec=100.0, burst=100.0),
     )
     suite_payload = {
         "name": "api-suite",
