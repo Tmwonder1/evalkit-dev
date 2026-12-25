@@ -80,6 +80,7 @@ class CaseRecord(Base):
     expected: Mapped[str | None] = mapped_column(Text, nullable=True)
     rubric: Mapped[list[dict[str, Any]] | str | None] = mapped_column(JSONB, nullable=True)
     json_schema: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    code_test: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     tags: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     scorer_config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
 
@@ -132,6 +133,7 @@ class ResultRecord(Base):
             name="uq_results_run_case_repeat",
         ),
         Index("ix_results_run_id", "run_id"),
+        Index("ix_results_run_id_case_key", "run_id", "case_key"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
