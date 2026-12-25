@@ -38,11 +38,16 @@ docker compose up -d
 # Deterministic local run (no API key required)
 evalkit run suites/examples/basic.yaml --model mock
 
+# Regex extraction example suite with custom concurrency and retry limit
+evalkit run suites/examples/regex_extraction.yaml --model mock --concurrency 4 --max-retries 2
+
 # Against an OpenAI-compatible provider
 export OPENAI_API_KEY="sk-..."
 # Optional: export OPENAI_BASE_URL="https://api.openai.com/v1"
 evalkit run suites/examples/basic.yaml --model openai:gpt-4o-mini
 ```
+
+Exit codes: `0` when all cases pass, `1` when one or more cases fail or error, `2` for invalid suite files or adapter configuration errors.
 
 ### Development checks
 
