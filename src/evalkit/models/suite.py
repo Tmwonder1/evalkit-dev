@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-ScorerType = Literal["exact_match", "regex", "json_schema", "llm_judge"]
+ScorerType = Literal["exact_match", "regex", "json_schema", "llm_judge", "code_exec"]
 
 
 class RubricCriterion(BaseModel):
@@ -19,6 +19,19 @@ class RubricCriterion(BaseModel):
     name: str = Field(min_length=1)
     description: str = Field(min_length=1)
     weight: float = Field(default=1.0, gt=0.0)
+
+
+class CodeTestConfig(BaseModel):
+    """Configuration for sandboxed code-execution test cases."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    language: Literal["python"] = "python"
+    tests: str = Field(min_length=1)
+    timeout_seconds: float = Field(default=5.0, gt=0.0, le=60.0)
+    memory_mb: int = Field(default=256, ge=32, le=4096)
+    cpus: float = Field(default=1.0, gt=0.0, le=8.0)
+    pids_limit: int = Field(default=64, ge=8, le=1024)
 
 
 class ScorerConfig(BaseModel):
@@ -45,7 +58,7 @@ class ScorerConfig(BaseModel):
 
 
 class TestCase(BaseModel):
-    """A single evaluation prompt with its expected output, rubric, or JSON schema."""
+    """A single evaluation prompt with its expected output, rubric, schema, or code test."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -54,13 +67,21 @@ class TestCase(BaseModel):
     expected: str | None = None
     rubric: list[RubricCriterion] | str | None = None
     json_schema: dict[str, Any] | None = None
+    code_test: CodeTestConfig | None = None
     tags: list[str] = Field(default_factory=list)
     scorer: ScorerConfig | None = None
 
     @model_validator(mode="after")
     def _require_target(self) -> TestCase:
-        if self.expected is None and self.rubric is None and self.json_schema is None:
-            raise ValueError("must provide at least one of 'expected', 'rubric', or 'json_schema'")
+        if (
+            self.expected is None
+            and self.rubric is None
+            and self.json_schema is None
+            and self.code_test is None
+        ):
+            raise ValueError(
+                "must provide at least one of 'expected', 'rubric', 'json_schema', or 'code_test'"
+            )
         if isinstance(self.rubric, list) and len(self.rubric) == 0:
             raise ValueError("'rubric' list must contain at least one criterion")
         return self

@@ -9,7 +9,15 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-ScoreStatus = Literal["pass", "fail", "scoring_error"]
+ScoreStatus = Literal[
+    "pass",
+    "fail",
+    "scoring_error",
+    "no_code_found",
+    "timeout",
+    "oom",
+    "sandbox_error",
+]
 RunStatus = Literal["completed", "failed", "partial_error"]
 
 
@@ -89,8 +97,11 @@ class CaseResult(BaseModel):
 
     @property
     def is_scoring_error(self) -> bool:
-        """Return True when the scorer recorded an explicit scoring_error."""
-        return self.score_result is not None and self.score_result.status == "scoring_error"
+        """Return True when the scorer recorded an infrastructure/scoring error."""
+        return self.score_result is not None and self.score_result.status in {
+            "scoring_error",
+            "sandbox_error",
+        }
 
 
 class CaseSummary(BaseModel):

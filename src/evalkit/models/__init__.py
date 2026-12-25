@@ -11,12 +11,20 @@ from evalkit.models.results import (
     ScoreStatus,
     TokenUsage,
 )
-from evalkit.models.suite import RubricCriterion, ScorerConfig, ScorerType, Suite, TestCase
+from evalkit.models.suite import (
+    CodeTestConfig,
+    RubricCriterion,
+    ScorerConfig,
+    ScorerType,
+    Suite,
+    TestCase,
+)
 
 __all__ = [
     "AdapterParams",
     "CaseResult",
     "CaseSummary",
+    "CodeTestConfig",
     "ModelResponse",
     "RubricCriterion",
     "RunResult",
