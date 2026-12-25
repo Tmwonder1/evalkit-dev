@@ -1,0 +1,79 @@
+# evalkit
+
+An open-source LLM evaluation and regression-testing tool.
+
+Users define test suites in YAML containing prompts, expected outputs or rubrics, and tags. `evalkit` runs suites asynchronously against one or more LLM adapters, scores outputs with pluggable scorers, and reports results.
+
+> **Status:** Milestone 1 — core suite schema, YAML loader, model adapters, built-in scorers, async runner with retry/concurrency control, and CLI. Persistence (PostgreSQL via SQLAlchemy + Alembic), FastAPI service, LLM-as-judge, code-execution sandbox, and run diffing are planned for later milestones.
+
+## Quickstart
+
+### Prerequisites
+- Python 3.12+
+- `uv` (recommended) or `pip`
+- Docker (for local PostgreSQL, used in Milestone 2+)
+
+### Setup
+
+```bash
+# Create virtual environment and install in editable mode with dev tools
+uv venv --python 3.12
+uv pip install -e ".[dev]"
+
+# Or with standard pip:
+# python -m venv .venv
+# .venv/Scripts/activate   # Windows (source .venv/bin/activate on macOS/Linux)
+# pip install -e ".[dev]"
+```
+
+### Start local PostgreSQL
+
+```bash
+docker compose up -d
+```
+
+### Run an evaluation suite
+
+```bash
+# Deterministic local run (no API key required)
+evalkit run suites/examples/basic.yaml --model mock
+
+# Against an OpenAI-compatible provider
+export OPENAI_API_KEY="sk-..."
+# Optional: export OPENAI_BASE_URL="https://api.openai.com/v1"
+evalkit run suites/examples/basic.yaml --model openai:gpt-4o-mini
+```
+
+### Development checks
+
+```bash
+ruff check .
+mypy src
+pytest
+```
+
+## Architecture Overview
+
+```text
+suites/*.yaml
+   │
+   ▼
+loader.py        ──▶ Pydantic Suite / TestCase models
+   │
+   ▼
+runner/engine.py ──▶ asyncio.Semaphore + runner/retry.py (exponential backoff)
+   │                    ├── adapters/  (ModelAdapter ABC, MockAdapter, OpenAIAdapter)
+   │                    └── scorers/   (Scorer ABC, exact_match, regex)
+   ▼
+models/results.py ─▶ RunResult / CaseResult
+   │
+   ▼
+cli.py           ──▶ Rich table output (future: PostgreSQL storage & diffing)
+```
+
+## Design Decisions
+
+Design decisions are documented here as each milestone component is built.
+
+- **Packaging & layout:** `src/evalkit` layout with `hatchling` build backend, strict `mypy` targeting Python 3.12, and `ruff` linting (`E`, `F`, `I`, `UP`, `B`, `SIM`, `RUF`).
+- **Local database readiness:** `docker-compose.yml` provisions PostgreSQL 16 with a healthcheck and named volume so Milestone 2 persistence can connect immediately.
