@@ -33,7 +33,9 @@ class RegexScorer(Scorer):
                 passed=False,
                 score=0.0,
                 scorer=self.name,
+                status="fail",
                 reason="regex requires 'expected' pattern to be set on the test case",
+                details={"error_type": "missing_expected"},
             )
 
         text = response.text.strip() if self._config.strip else response.text
@@ -45,10 +47,13 @@ class RegexScorer(Scorer):
                 passed=False,
                 score=0.0,
                 scorer=self.name,
+                status="fail",
                 reason=f"invalid regex pattern {case.expected!r}: {exc}",
+                details={"error_type": "invalid_regex", "pattern": case.expected},
             )
 
-        matched = pattern.search(text) is not None
+        match = pattern.search(text)
+        matched = match is not None
         reason = (
             f"matched pattern {case.expected!r}"
             if matched
@@ -58,5 +63,13 @@ class RegexScorer(Scorer):
             passed=matched,
             score=1.0 if matched else 0.0,
             scorer=self.name,
+            status="pass" if matched else "fail",
             reason=reason,
+            details={
+                "pattern": case.expected,
+                "matched_text": match.group(0) if match is not None else None,
+                "case_sensitive": self._config.case_sensitive,
+                "multiline": self._config.multiline,
+                "dotall": self._config.dotall,
+            },
         )

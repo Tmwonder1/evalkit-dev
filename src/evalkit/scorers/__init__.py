@@ -2,27 +2,50 @@
 
 from __future__ import annotations
 
+from evalkit.adapters.base import ModelAdapter
 from evalkit.models.suite import ScorerConfig
 from evalkit.scorers.base import Scorer
 from evalkit.scorers.exact_match import ExactMatchScorer
+from evalkit.scorers.json_schema import JsonSchemaScorer
+from evalkit.scorers.llm_judge import LLMJudgeScorer
 from evalkit.scorers.regex import RegexScorer
 
-_SCORER_REGISTRY: dict[str, type[Scorer]] = {
-    ExactMatchScorer.name: ExactMatchScorer,
-    RegexScorer.name: RegexScorer,
-}
+_SCORER_NAMES = frozenset(
+    {
+        ExactMatchScorer.name,
+        RegexScorer.name,
+        JsonSchemaScorer.name,
+        LLMJudgeScorer.name,
+    }
+)
 
 
-def get_scorer(config: ScorerConfig) -> Scorer:
+def get_scorer(
+    config: ScorerConfig,
+    *,
+    judge_adapter: ModelAdapter | None = None,
+) -> Scorer:
     """Instantiate a scorer for the given ScorerConfig."""
-    scorer_cls = _SCORER_REGISTRY.get(config.type)
-    if scorer_cls is None:
+    if config.type not in _SCORER_NAMES:
         raise ValueError(f"Unknown scorer type: {config.type!r}")
-    if scorer_cls is ExactMatchScorer:
+    if config.type == ExactMatchScorer.name:
         return ExactMatchScorer(config)
-    if scorer_cls is RegexScorer:
+    if config.type == RegexScorer.name:
         return RegexScorer(config)
-    raise ValueError(f"Unsupported scorer class: {scorer_cls!r}")
+    if config.type == JsonSchemaScorer.name:
+        return JsonSchemaScorer(config)
+    if judge_adapter is None:
+        raise ValueError(
+            "llm_judge scorer requires a judge adapter (pass --judge-model on the CLI)"
+        )
+    return LLMJudgeScorer(judge_adapter=judge_adapter, config=config)
 
 
-__all__ = ["ExactMatchScorer", "RegexScorer", "Scorer", "get_scorer"]
+__all__ = [
+    "ExactMatchScorer",
+    "JsonSchemaScorer",
+    "LLMJudgeScorer",
+    "RegexScorer",
+    "Scorer",
+    "get_scorer",
+]

@@ -1,0 +1,36 @@
+name: json-schema-validation
+description: JSON Schema validation examples designed to pass out of the box with the mock adapter.
+default_scorer: json_schema
+
+cases:
+  - id: weather-object
+    prompt: 'Echo: {"city": "Paris", "temp_c": 21.5}'
+    json_schema:
+      type: object
+      properties:
+        city:
+          type: string
+        temp_c:
+          type: number
+      required: [city, temp_c]
+      additionalProperties: false
+    tags: [json, schema]
+
+  - id: fenced-json-list
+    prompt: |
+      Echo: ```json
+      {"items": ["alpha", "beta"], "count": 2}
+      ```
+    json_schema:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: string
+          minItems: 1
+        count:
+          type: integer
+          minimum: 1
+      required: [items, count]
+    tags: [json, fenced]

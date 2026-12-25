@@ -21,7 +21,9 @@ class ExactMatchScorer(Scorer):
                 passed=False,
                 score=0.0,
                 scorer=self.name,
+                status="fail",
                 reason="exact_match requires 'expected' to be set on the test case",
+                details={"error_type": "missing_expected"},
             )
 
         expected = case.expected
@@ -41,5 +43,12 @@ class ExactMatchScorer(Scorer):
             passed=passed,
             score=1.0 if passed else 0.0,
             scorer=self.name,
+            status="pass" if passed else "fail",
             reason=reason,
+            details={
+                "expected": expected,
+                "actual": actual,
+                "case_sensitive": self._config.case_sensitive,
+                "strip": self._config.strip,
+            },
         )
