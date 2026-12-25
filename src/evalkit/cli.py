@@ -14,6 +14,12 @@ from rich.table import Table
 
 from evalkit.adapters import AdapterError, create_adapter
 from evalkit.db import RunRepository, create_db_engine, create_session_factory
+from evalkit.diff import (
+    DEFAULT_PASS_RATE_THRESHOLD,
+    DEFAULT_SCORE_THRESHOLD,
+    RunDiff,
+    diff_runs,
+)
 from evalkit.loader import SuiteLoadError, load_suite
 from evalkit.models.results import AdapterParams, CaseResult, RunResult
 from evalkit.models.suite import Suite
@@ -55,17 +61,29 @@ def _require_database_url() -> str:
     return database_url
 
 
+_STATUS_BADGES: dict[str, str] = {
+    "pass": "[bold green]PASS[/bold green]",
+    "fail": "[bold red]FAIL[/bold red]",
+    "scoring_error": "[bold yellow]SCORING_ERROR[/bold yellow]",
+    "no_code_found": "[bold yellow]NO_CODE[/bold yellow]",
+    "timeout": "[bold magenta]TIMEOUT[/bold magenta]",
+    "oom": "[bold red]OOM[/bold red]",
+    "sandbox_error": "[bold yellow]SANDBOX_ERROR[/bold yellow]",
+}
+
+
 def _format_case_row(result: CaseResult) -> tuple[str, str, str, str]:
     if result.error is not None:
         return result.case_id, "[bold red]ERROR[/bold red]", "-", result.error
     score_result = result.score_result
     if score_result is None:
         return result.case_id, "[bold red]ERROR[/bold red]", "-", "missing score result"
-    if score_result.status == "scoring_error":
-        return result.case_id, "[bold yellow]SCORING_ERROR[/bold yellow]", "-", score_result.reason
-    status = "[bold green]PASS[/bold green]" if score_result.passed else "[bold red]FAIL[/bold red]"
+    badge = _STATUS_BADGES.get(
+        score_result.status,
+        "[bold green]PASS[/bold green]" if score_result.passed else "[bold red]FAIL[/bold red]",
+    )
     score_text = f"{score_result.score:.2f}" if score_result.score is not None else "-"
-    return result.case_id, status, score_text, score_result.reason
+    return result.case_id, badge, score_text, score_result.reason
 
 
 def _render_single_run(console: Console, run_result: RunResult) -> None:
@@ -321,3 +339,133 @@ def show_run(
         f"[bold]Finished:[/bold] {run_result.finished_at.isoformat()}"
     )
     _render_results(run_result)
+
+
+_DIFF_BADGES: dict[str, str] = {
+    "regression": "[bold red]REGRESSION[/bold red]",
+    "improvement": "[bold green]IMPROVEMENT[/bold green]",
+    "newly_flaky": "[bold yellow]NEWLY_FLAKY[/bold yellow]",
+    "error_in_one_run": "[bold magenta]ERROR_SHIFT[/bold magenta]",
+    "unchanged": "UNCHANGED",
+}
+
+
+def _render_diff_table(console: Console, run_diff: RunDiff) -> None:
+    for warning in run_diff.warnings:
+        console.print(f"[bold yellow]Warning:[/bold yellow] {warning}")
+
+    summary = run_diff.summary
+    delta_str = f"{summary.mean_score_delta:+.3f}" if summary.mean_score_delta is not None else "-"
+    console.print(
+        f"[bold]Summary:[/bold] matched={summary.total_matched} | "
+        f"regressions={summary.regressions} | improvements={summary.improvements} | "
+        f"newly_flaky={summary.newly_flaky} | error_in_one_run={summary.error_in_one_run} | "
+        f"unchanged={summary.unchanged} | added={summary.added_count} | "
+        f"removed={summary.removed_count} | mean_score_delta={delta_str}"
+    )
+
+    if run_diff.added_cases:
+        console.print(f"[green]Added cases:[/green] {', '.join(run_diff.added_cases)}")
+    if run_diff.removed_cases:
+        console.print(f"[red]Removed cases:[/red] {', '.join(run_diff.removed_cases)}")
+
+    changed = [case for case in run_diff.cases if case.category != "unchanged"]
+    if not changed:
+        console.print("No changed cases.")
+        return
+
+    table = Table(title="evalkit — Changed Cases")
+    table.add_column("Case ID", style="cyan", no_wrap=True)
+    table.add_column("Category", no_wrap=True)
+    table.add_column("Pass A -> B", justify="right", no_wrap=True)
+    table.add_column("Score A -> B", justify="right", no_wrap=True)
+    table.add_column("Reason")
+
+    for case in changed:
+        pass_text = f"{case.pass_rate_a:.0%} -> {case.pass_rate_b:.0%}"
+        score_a = f"{case.mean_score_a:.2f}" if case.mean_score_a is not None else "-"
+        score_b = f"{case.mean_score_b:.2f}" if case.mean_score_b is not None else "-"
+        table.add_row(
+            case.case_id,
+            _DIFF_BADGES.get(case.category, case.category),
+            pass_text,
+            f"{score_a} -> {score_b}",
+            case.reason,
+        )
+    console.print(table)
+
+
+@app.command()
+def diff(
+    run_a: Annotated[str, typer.Argument(help="Baseline run UUID.")],
+    run_b: Annotated[str, typer.Argument(help="Candidate run UUID.")],
+    output_format: Annotated[
+        str,
+        typer.Option("--format", "-f", help="Output format: 'table' or 'json'."),
+    ] = "table",
+    fail_on_regression: Annotated[
+        bool,
+        typer.Option(
+            "--fail-on-regression",
+            help="Exit with code 1 when regressions are detected (for CI gates).",
+        ),
+    ] = False,
+    score_threshold: Annotated[
+        float,
+        typer.Option(
+            "--score-threshold",
+            min=0.0,
+            max=1.0,
+            help="Minimum mean score delta to classify as regression/improvement.",
+        ),
+    ] = DEFAULT_SCORE_THRESHOLD,
+    pass_rate_threshold: Annotated[
+        float,
+        typer.Option(
+            "--pass-rate-threshold",
+            min=0.0,
+            max=1.0,
+            help="Minimum pass rate delta to classify as regression/improvement.",
+        ),
+    ] = DEFAULT_PASS_RATE_THRESHOLD,
+) -> None:
+    """Compare two stored runs to flag regressions, improvements, and flakiness."""
+    if output_format not in {"table", "json"}:
+        Console(stderr=True).print(
+            f"[bold red]Error:[/bold red] Invalid format '{output_format}'. "
+            "Expected 'table' or 'json'."
+        )
+        raise typer.Exit(code=2)
+
+    try:
+        uuid_a = UUID(run_a)
+        uuid_b = UUID(run_b)
+    except ValueError as exc:
+        Console(stderr=True).print(f"[bold red]Error:[/bold red] Invalid run ID: {exc}")
+        raise typer.Exit(code=2) from exc
+
+    database_url = _require_database_url()
+    with _open_repository(database_url) as repo:
+        result_a, result_b = repo.get_runs_pair(uuid_a, uuid_b)
+
+    if result_a is None:
+        Console(stderr=True).print(f"[bold red]Error:[/bold red] Run '{uuid_a}' not found.")
+        raise typer.Exit(code=2)
+    if result_b is None:
+        Console(stderr=True).print(f"[bold red]Error:[/bold red] Run '{uuid_b}' not found.")
+        raise typer.Exit(code=2)
+
+    run_diff = diff_runs(
+        result_a,
+        result_b,
+        score_threshold=score_threshold,
+        pass_rate_threshold=pass_rate_threshold,
+    )
+
+    if output_format == "json":
+        typer.echo(run_diff.model_dump_json(indent=2))
+    else:
+        _render_diff_table(Console(), run_diff)
+
+    if fail_on_regression and run_diff.has_regressions:
+        raise typer.Exit(code=1)

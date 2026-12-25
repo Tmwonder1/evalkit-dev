@@ -13,6 +13,7 @@ from evalkit.adapters.base import AdapterError, ModelAdapter
 from evalkit.models.results import CaseResult, RunResult, RunStatus, ScoreResult
 from evalkit.models.suite import Suite, TestCase
 from evalkit.runner.retry import RetryPolicy, retry_async
+from evalkit.sandbox.base import SandboxRunner
 from evalkit.scorers import get_scorer
 
 
@@ -60,12 +61,14 @@ class SuiteRunner:
         config: RunnerConfig | None = None,
         *,
         judge_adapter: ModelAdapter | None = None,
+        sandbox_runner: SandboxRunner | None = None,
         git_commit: str | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._adapter = adapter
         self._config = config if config is not None else RunnerConfig()
         self._judge_adapter = judge_adapter
+        self._sandbox_runner = sandbox_runner
         self._git_commit = git_commit if git_commit is not None else _detect_git_commit()
         self._sleep = sleep
 
@@ -125,7 +128,11 @@ class SuiteRunner:
 
             scorer_config = suite.resolve_scorer(case)
             try:
-                scorer = get_scorer(scorer_config, judge_adapter=self._judge_adapter)
+                scorer = get_scorer(
+                    scorer_config,
+                    judge_adapter=self._judge_adapter,
+                    sandbox_runner=self._sandbox_runner,
+                )
                 score_result = await scorer.score(case, response)
             except ValueError as exc:
                 score_result = ScoreResult(

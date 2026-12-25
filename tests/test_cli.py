@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -224,3 +225,76 @@ def test_cli_run_unknown_model_exits_two(monkeypatch: pytest.MonkeyPatch) -> Non
     result = runner.invoke(app, ["run", str(EXAMPLES_DIR / "basic.yaml"), "--model", "nope"])
     assert result.exit_code == 2
     assert "Unknown model spec" in result.output
+
+
+def test_cli_diff_table_json_and_fail_on_regression(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@localhost/db")
+    id_a, id_b = uuid4(), uuid4()
+    t0 = datetime(2026, 12, 25, 12, 0, 0, tzinfo=UTC)
+
+    run_a = RunResult(
+        run_id=id_a,
+        suite_name="suite",
+        suite_content_hash="a" * 64,
+        model="mock",
+        started_at=t0,
+        finished_at=t0,
+        results=[
+            CaseResult(
+                case_id="c1",
+                prompt="p",
+                expected="x",
+                output="x",
+                score_result=ScoreResult(passed=True, score=1.0, scorer="exact_match"),
+            )
+        ],
+    )
+    run_b = RunResult(
+        run_id=id_b,
+        suite_name="suite",
+        suite_content_hash="a" * 64,
+        model="mock",
+        started_at=t0,
+        finished_at=t0,
+        results=[
+            CaseResult(
+                case_id="c1",
+                prompt="p",
+                expected="x",
+                output="y",
+                score_result=ScoreResult(passed=False, score=0.0, scorer="exact_match"),
+            )
+        ],
+    )
+
+    fake_repo = MagicMock()
+    fake_repo.get_runs_pair.side_effect = lambda a, b: (
+        run_a if a == id_a else None,
+        run_b if b == id_b else None,
+    )
+
+    @contextmanager
+    def fake_open_repo(url: str) -> Iterator[object]:
+        yield fake_repo
+
+    monkeypatch.setattr(cli_module, "_open_repository", fake_open_repo)
+
+    table_res = runner.invoke(app, ["diff", str(id_a), str(id_b)])
+    assert table_res.exit_code == 0
+    assert "REGRESSION" in table_res.output
+    assert "regressions=1" in table_res.output
+
+    gate_res = runner.invoke(app, ["diff", str(id_a), str(id_b), "--fail-on-regression"])
+    assert gate_res.exit_code == 1
+
+    json_res = runner.invoke(app, ["diff", str(id_a), str(id_b), "--format", "json"])
+    assert json_res.exit_code == 0
+    parsed = json.loads(json_res.output)
+    assert parsed["summary"]["regressions"] == 1
+
+    bad_fmt = runner.invoke(app, ["diff", str(id_a), str(id_b), "--format", "xml"])
+    assert bad_fmt.exit_code == 2
+
+    missing = runner.invoke(app, ["diff", str(UUID(int=0)), str(id_b)])
+    assert missing.exit_code == 2
+    assert "not found" in missing.output
