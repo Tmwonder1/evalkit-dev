@@ -1,0 +1,99 @@
+# evalkit Report — {{ run.suite_name }}
+
+- **Run ID:** {{ run.run_id or "-" }}
+- **Model:** {{ run.model }}{% if run.model_version %} ({{ run.model_version }}){% endif %}
+- **Status:** {{ run.status }}{% if run.status_reason %} — {{ run.status_reason }}{% endif %}
+- **Suite hash:** `{{ run.suite_content_hash[:12] if run.suite_content_hash else "-" }}`
+- **Repeats:** {{ run.repeat_count }}
+- **Git commit:** `{{ run.git_commit[:12] if run.git_commit else "-" }}`
+- **Started:** {{ run.started_at.isoformat() }}
+- **Finished:** {{ run.finished_at.isoformat() if run.finished_at else "-" }}
+
+## Summary
+
+- **Total attempts:** {{ run.total }}
+- **Passed:** {{ run.passed_count }} ({{ "%.1f"|format(run.pass_rate * 100) }}%)
+- **Failed / Errors:** {{ run.failed_count }}
+- **Flaky cases:** {{ flaky_cases | length }}
+
+## Pass Rate by Tag
+
+{% if tag_stats %}
+| Tag | Passed | Total | Pass Rate |
+| --- | ---: | ---: | ---: |
+{% for stat in tag_stats %}
+| {{ stat.tag }} | {{ stat.passed }} | {{ stat.total }} | {{ "%.1f"|format(stat.pass_rate * 100) }}% |
+{% endfor %}
+{% else %}
+No tags recorded on cases in this run.
+{% endif %}
+
+## Flaky Cases
+
+{% if flaky_cases %}
+| Case ID | Passed | Repeats | Pass Rate | Variance |
+| --- | ---: | ---: | ---: | ---: |
+{% for item in flaky_cases %}
+| {{ item.case_id }} | {{ item.passed_count }} | {{ item.repeats }} | {{ "%.1f"|format(item.pass_rate * 100) }}% | {{ "%.4f"|format(item.score_variance) if item.score_variance is not none else "-" }} |
+{% endfor %}
+{% else %}
+No flaky cases detected.
+{% endif %}
+
+## Slowest Cases
+
+{% if slowest_cases %}
+| Case ID | Repeat | Latency (ms) |
+| --- | ---: | ---: |
+{% for item in slowest_cases %}
+| {{ item.case_id }} | {{ item.repeat_index }} | {{ "%.1f"|format(item.latency_ms) }} |
+{% endfor %}
+{% else %}
+No latency measurements recorded.
+{% endif %}
+
+## Failures & Errors
+
+{% if failures %}
+{% for item in failures %}
+### {{ item.case_id }} (repeat {{ item.repeat_index }}) — {{ item.status }}
+
+- **Score:** {{ "%.2f"|format(item.score) if item.score is not none else "-" }}
+- **Reason:** {{ item.error or item.reason }}
+{% if item.output_preview is not none %}
+- **Output{% if item.output_truncated %} (truncated){% endif %}:**
+
+```text
+{{ item.output_preview }}
+```
+{% endif %}
+{% endfor %}
+{% else %}
+No failures or errors.
+{% endif %}
+{% if diff %}
+
+## Diff vs Baseline (`{{ diff.run_a_id or "-" }}`)
+
+- **Matched:** {{ diff.summary.total_matched }}
+- **Regressions:** {{ diff.summary.regressions }}
+- **Improvements:** {{ diff.summary.improvements }}
+- **Newly flaky:** {{ diff.summary.newly_flaky }}
+- **Error in one run:** {{ diff.summary.error_in_one_run }}
+- **Mean score delta:** {{ "%+.3f"|format(diff.summary.mean_score_delta) if diff.summary.mean_score_delta is not none else "-" }}
+
+{% for warning in diff.warnings %}
+> **Warning:** {{ warning }}
+{% endfor %}
+
+{% set changed = diff.cases | selectattr("category", "ne", "unchanged") | list %}
+{% if changed %}
+| Case ID | Category | Pass A -> B | Score A -> B | Reason |
+| --- | --- | ---: | ---: | --- |
+{% for c in changed %}
+| {{ c.case_id }} | {{ c.category }} | {{ "%.0f"|format(c.pass_rate_a * 100) }}% -> {{ "%.0f"|format(c.pass_rate_b * 100) }}% | {{ "%.2f"|format(c.mean_score_a) if c.mean_score_a is not none else "-" }} -> {{ "%.2f"|format(c.mean_score_b) if c.mean_score_b is not none else "-" }} | {{ c.reason }} |
+{% endfor %}
+{% else %}
+No changed cases relative to baseline.
+{% endif %}
+{% endif %}

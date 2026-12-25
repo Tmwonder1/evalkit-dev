@@ -28,6 +28,7 @@ from evalkit.diff import (
 from evalkit.loader import SuiteLoadError, load_suite
 from evalkit.models.results import AdapterParams, CaseResult, RunResult
 from evalkit.models.suite import Suite
+from evalkit.reports import render_html_report, render_markdown_report
 from evalkit.runner import RetryPolicy, RunnerConfig, SuiteRunner
 
 app = typer.Typer(
@@ -491,6 +492,68 @@ def diff(
 
     if fail_on_regression and run_diff.has_regressions:
         raise typer.Exit(code=1)
+
+
+@app.command()
+def report(
+    run_id: Annotated[str, typer.Argument(help="UUID of the stored run.")],
+    output_format: Annotated[
+        str,
+        typer.Option("--format", "-f", help="Report format: 'html' or 'md'."),
+    ] = "html",
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", "-o", help="Write report to this file path (defaults to stdout)."),
+    ] = None,
+    base: Annotated[
+        str | None,
+        typer.Option("--base", help="Optional baseline run UUID to include a diff section."),
+    ] = None,
+) -> None:
+    """Render a Markdown or self-contained HTML report for a stored run."""
+    if output_format not in {"html", "md"}:
+        Console(stderr=True).print(
+            f"[bold red]Error:[/bold red] Invalid format '{output_format}'. "
+            "Expected 'html' or 'md'."
+        )
+        raise typer.Exit(code=2)
+
+    try:
+        parsed_run_id = UUID(run_id)
+        parsed_base_id = UUID(base) if base is not None else None
+    except ValueError as exc:
+        Console(stderr=True).print(f"[bold red]Error:[/bold red] Invalid run ID: {exc}")
+        raise typer.Exit(code=2) from exc
+
+    database_url = _require_database_url()
+    with _open_repository(database_url) as repo:
+        if parsed_base_id is not None:
+            base_run, target_run = repo.get_runs_pair(parsed_base_id, parsed_run_id)
+            if base_run is None:
+                Console(stderr=True).print(
+                    f"[bold red]Error:[/bold red] Baseline run '{parsed_base_id}' not found."
+                )
+                raise typer.Exit(code=2)
+        else:
+            base_run = None
+            target_run = repo.get_run(parsed_run_id)
+
+    if target_run is None:
+        Console(stderr=True).print(f"[bold red]Error:[/bold red] Run '{parsed_run_id}' not found.")
+        raise typer.Exit(code=2)
+
+    run_diff = diff_runs(base_run, target_run) if base_run is not None else None
+    rendered = (
+        render_html_report(target_run, diff=run_diff)
+        if output_format == "html"
+        else render_markdown_report(target_run, diff=run_diff)
+    )
+
+    if out is not None:
+        out.write_text(rendered, encoding="utf-8")
+        Console().print(f"Wrote {output_format} report to {out}")
+    else:
+        typer.echo(rendered)
 
 
 @keys_app.command("create")

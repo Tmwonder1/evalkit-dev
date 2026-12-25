@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>evalkit Report — {{ run.suite_name }}</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #475569;
+      --pass: #15803d;
+      --fail: #b91c1c;
+      --warn: #b45309;
+      --code-bg: #f1f5f9;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f172a;
+        --card: #1e293b;
+        --border: #334155;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --pass: #4ade80;
+        --fail: #f87171;
+        --warn: #fbbf24;
+        --code-bg: #0b1120;
+      }
+    }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      padding: 2rem;
+      line-height: 1.5;
+    }
+    .container { max-width: 1040px; margin: 0 auto; }
+    h1 { margin-top: 0; font-size: 1.6rem; }
+    h2 { margin-top: 2rem; border-bottom: 1px solid var(--border); padding-bottom: 0.3rem; }
+    .meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.75rem; margin: 1rem 0; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+    .label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    .value { font-size: 1.1rem; font-weight: 600; word-break: break-all; }
+    table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+    th, td { padding: 0.6rem 0.75rem; border-bottom: 1px solid var(--border); text-align: left; }
+    th { background: var(--code-bg); font-size: 0.85rem; color: var(--muted); }
+    tr:last-child td { border-bottom: none; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+    .badge { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.75rem; font-weight: 600; border: 1px solid currentColor; }
+    .badge-pass { color: var(--pass); }
+    .badge-fail, .badge-regression { color: var(--fail); }
+    .badge-warn, .badge-newly_flaky { color: var(--warn); }
+    .badge-improvement { color: var(--pass); }
+    pre { background: var(--code-bg); padding: 0.75rem; border-radius: 6px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; font-size: 0.85rem; }
+    .muted { color: var(--muted); }
+    .warning { border-left: 4px solid var(--warn); padding: 0.5rem 0.75rem; background: var(--card); margin: 0.5rem 0; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>evalkit Report — {{ run.suite_name }}</h1>
+
+    <div class="meta">
+      <div class="card">
+        <div class="label">Run ID</div>
+        <div class="value">{{ run.run_id or "-" }}</div>
+      </div>
+      <div class="card">
+        <div class="label">Model</div>
+        <div class="value">{{ run.model }}{% if run.model_version %} ({{ run.model_version }}){% endif %}</div>
+      </div>
+      <div class="card">
+        <div class="label">Status</div>
+        <div class="value">{{ run.status }}</div>
+        {% if run.status_reason %}<div class="muted">{{ run.status_reason }}</div>{% endif %}
+      </div>
+      <div class="card">
+        <div class="label">Pass Rate</div>
+        <div class="value">{{ run.passed_count }}/{{ run.total }} ({{ "%.1f"|format(run.pass_rate * 100) }}%)</div>
+      </div>
+      <div class="card">
+        <div class="label">Repeats / Flaky</div>
+        <div class="value">{{ run.repeat_count }} / {{ flaky_cases | length }}</div>
+      </div>
+      <div class="card">
+        <div class="label">Suite Hash / Commit</div>
+        <div class="value">{{ run.suite_content_hash[:12] if run.suite_content_hash else "-" }} / {{ run.git_commit[:12] if run.git_commit else "-" }}</div>
+      </div>
+    </div>
+
+    <p class="muted">
+      Started: {{ run.started_at.isoformat() }} |
+      Finished: {{ run.finished_at.isoformat() if run.finished_at else "-" }}
+    </p>
+
+    <h2>Pass Rate by Tag</h2>
+    {% if tag_stats %}
+    <table>
+      <thead><tr><th>Tag</th><th class="num">Passed</th><th class="num">Total</th><th class="num">Pass Rate</th></tr></thead>
+      <tbody>
+      {% for stat in tag_stats %}
+        <tr>
+          <td>{{ stat.tag }}</td>
+          <td class="num">{{ stat.passed }}</td>
+          <td class="num">{{ stat.total }}</td>
+          <td class="num">{{ "%.1f"|format(stat.pass_rate * 100) }}%</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="muted">No tags recorded on cases in this run.</p>
+    {% endif %}
+
+    <h2>Flaky Cases</h2>
+    {% if flaky_cases %}
+    <table>
+      <thead><tr><th>Case ID</th><th class="num">Passed</th><th class="num">Repeats</th><th class="num">Pass Rate</th><th class="num">Variance</th></tr></thead>
+      <tbody>
+      {% for item in flaky_cases %}
+        <tr>
+          <td>{{ item.case_id }}</td>
+          <td class="num">{{ item.passed_count }}</td>
+          <td class="num">{{ item.repeats }}</td>
+          <td class="num">{{ "%.1f"|format(item.pass_rate * 100) }}%</td>
+          <td class="num">{{ "%.4f"|format(item.score_variance) if item.score_variance is not none else "-" }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="muted">No flaky cases detected.</p>
+    {% endif %}
+
+    <h2>Slowest Cases</h2>
+    {% if slowest_cases %}
+    <table>
+      <thead><tr><th>Case ID</th><th class="num">Repeat</th><th class="num">Latency (ms)</th></tr></thead>
+      <tbody>
+      {% for item in slowest_cases %}
+        <tr>
+          <td>{{ item.case_id }}</td>
+          <td class="num">{{ item.repeat_index }}</td>
+          <td class="num">{{ "%.1f"|format(item.latency_ms) }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="muted">No latency measurements recorded.</p>
+    {% endif %}
+
+    <h2>Failures &amp; Errors</h2>
+    {% if failures %}
+      {% for item in failures %}
+      <div class="card" style="margin-bottom: 0.75rem;">
+        <div>
+          <strong>{{ item.case_id }}</strong> (repeat {{ item.repeat_index }})
+          <span class="badge badge-fail">{{ item.status }}</span>
+          <span class="muted">score: {{ "%.2f"|format(item.score) if item.score is not none else "-" }}</span>
+        </div>
+        <p>{{ item.error or item.reason }}</p>
+        {% if item.output_preview is not none %}
+        <div class="label">Output{% if item.output_truncated %} (truncated){% endif %}</div>
+        <pre>{{ item.output_preview }}</pre>
+        {% endif %}
+      </div>
+      {% endfor %}
+    {% else %}
+    <p class="muted">No failures or errors.</p>
+    {% endif %}
+
+    {% if diff %}
+    <h2>Diff vs Baseline ({{ diff.run_a_id or "-" }})</h2>
+    {% for warning in diff.warnings %}
+    <div class="warning">{{ warning }}</div>
+    {% endfor %}
+    <div class="meta">
+      <div class="card"><div class="label">Regressions</div><div class="value">{{ diff.summary.regressions }}</div></div>
+      <div class="card"><div class="label">Improvements</div><div class="value">{{ diff.summary.improvements }}</div></div>
+      <div class="card"><div class="label">Newly Flaky</div><div class="value">{{ diff.summary.newly_flaky }}</div></div>
+      <div class="card"><div class="label">Mean Score Delta</div><div class="value">{{ "%+.3f"|format(diff.summary.mean_score_delta) if diff.summary.mean_score_delta is not none else "-" }}</div></div>
+    </div>
+    {% set changed = diff.cases | selectattr("category", "ne", "unchanged") | list %}
+    {% if changed %}
+    <table>
+      <thead><tr><th>Case ID</th><th>Category</th><th class="num">Pass A &rarr; B</th><th class="num">Score A &rarr; B</th><th>Reason</th></tr></thead>
+      <tbody>
+      {% for c in changed %}
+        <tr>
+          <td>{{ c.case_id }}</td>
+          <td><span class="badge badge-{{ c.category }}">{{ c.category }}</span></td>
+          <td class="num">{{ "%.0f"|format(c.pass_rate_a * 100) }}% &rarr; {{ "%.0f"|format(c.pass_rate_b * 100) }}%</td>
+          <td class="num">{{ "%.2f"|format(c.mean_score_a) if c.mean_score_a is not none else "-" }} &rarr; {{ "%.2f"|format(c.mean_score_b) if c.mean_score_b is not none else "-" }}</td>
+          <td>{{ c.reason }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="muted">No changed cases relative to baseline.</p>
+    {% endif %}
+    {% endif %}
+  </div>
+</body>
+</html>
