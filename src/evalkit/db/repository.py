@@ -39,7 +39,7 @@ class RunSummary(BaseModel):
     pass_rate: float
     flaky_count: int
     started_at: datetime
-    finished_at: datetime
+    finished_at: datetime | None
 
 
 def _build_token_usage(record: ResultRecord) -> TokenUsage | None:

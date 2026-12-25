@@ -334,9 +334,12 @@ def show_run(
     if run_result.git_commit:
         console.print(f"[bold]Commit:[/bold] {run_result.git_commit[:12]}")
     console.print(f"[bold]Status:[/bold] {run_result.status}")
+    finished_str = (
+        run_result.finished_at.isoformat() if run_result.finished_at is not None else "-"
+    )
     console.print(
         f"[bold]Started:[/bold] {run_result.started_at.isoformat()} | "
-        f"[bold]Finished:[/bold] {run_result.finished_at.isoformat()}"
+        f"[bold]Finished:[/bold] {finished_str}"
     )
     _render_results(run_result)
 

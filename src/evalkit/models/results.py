@@ -18,7 +18,15 @@ ScoreStatus = Literal[
     "oom",
     "sandbox_error",
 ]
-RunStatus = Literal["completed", "failed", "partial_error"]
+RunStatus = Literal[
+    "queued",
+    "running",
+    "succeeded",
+    "completed",
+    "failed",
+    "partial_error",
+    "cancelled",
+]
 
 
 class AdapterParams(BaseModel):
@@ -84,6 +92,7 @@ class CaseResult(BaseModel):
     expected: str | None
     output: str | None
     score_result: ScoreResult | None
+    tags: list[str] = Field(default_factory=list)
     repeat_index: int = 0
     latency_ms: float | None = None
     usage: TokenUsage | None = None
@@ -131,8 +140,9 @@ class RunResult(BaseModel):
     repeat_count: int = 1
     git_commit: str | None = None
     status: RunStatus = "completed"
+    status_reason: str | None = None
     started_at: datetime
-    finished_at: datetime
+    finished_at: datetime | None = None
     results: list[CaseResult]
 
     @property

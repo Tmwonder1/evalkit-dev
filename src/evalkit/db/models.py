@@ -95,6 +95,7 @@ class RunRecord(Base):
         Index("ix_runs_suite_name_started_at", "suite_name", desc("started_at")),
         Index("ix_runs_model_name", "model_name"),
         Index("ix_runs_started_at", desc("started_at")),
+        Index("ix_runs_status", "status"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -111,8 +112,9 @@ class RunRecord(Base):
     repeat_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     git_commit: Mapped[str | None] = mapped_column(String(40), nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="completed")
+    status_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     suite: Mapped[SuiteRecord] = relationship(back_populates="runs")
     results: Mapped[list[ResultRecord]] = relationship(
@@ -196,3 +198,22 @@ class ScoreRecord(Base):
     )
 
     result: Mapped[ResultRecord] = relationship(back_populates="scores")
+
+
+class ApiKeyRecord(Base):
+    """Hashed API key for authenticating HTTP service requests."""
+
+    __tablename__ = "api_keys"
+    __table_args__ = (Index("ix_api_keys_revoked_at", "revoked_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    key_prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    key_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
