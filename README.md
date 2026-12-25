@@ -77,3 +77,5 @@ Design decisions are documented here as each milestone component is built.
 
 - **Packaging & layout:** `src/evalkit` layout with `hatchling` build backend, strict `mypy` targeting Python 3.12, and `ruff` linting (`E`, `F`, `I`, `UP`, `B`, `SIM`, `RUF`).
 - **Local database readiness:** `docker-compose.yml` provisions PostgreSQL 16 with a healthcheck and named volume so Milestone 2 persistence can connect immediately.
+- **Strict Pydantic suite schemas:** `Suite`, `TestCase`, and `ScorerConfig` set `extra="forbid"` so typos in YAML fail fast with field-path errors rather than being silently ignored.
+- **Suite default scorer + per-case override:** Suites define an optional `default_scorer` (defaulting to `exact_match`, accepting either string shorthand or a full config mapping), and individual cases can override it. This keeps simple suites concise while supporting mixed scorers in a single file.

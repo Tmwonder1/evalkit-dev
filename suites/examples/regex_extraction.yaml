@@ -1,0 +1,22 @@
+name: regex-extraction
+description: Regex pattern checks demonstrating suite-level shorthand scorer configuration.
+default_scorer: regex
+
+cases:
+  - id: iso-date
+    prompt: "Echo: Release scheduled for 2026-12-25."
+    expected: '\b\d{4}-\d{2}-\d{2}\b'
+    tags: [regex, date]
+
+  - id: email-address
+    prompt: "Echo: Contact support@evalkit.dev for help."
+    expected: '[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}'
+    tags: [regex, email]
+
+  - id: status-code
+    prompt: "Echo: HTTP 200 OK"
+    expected: '^http\s+200\b'
+    tags: [regex, http]
+    scorer:
+      type: regex
+      case_sensitive: false

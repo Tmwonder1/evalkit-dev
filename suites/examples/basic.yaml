@@ -1,0 +1,22 @@
+name: basic-exact-match
+description: Basic exact-match checks designed to pass out of the box with the mock adapter.
+default_scorer: exact_match
+
+cases:
+  - id: greeting
+    prompt: "Echo: Hello, evalkit!"
+    expected: "Hello, evalkit!"
+    tags: [smoke, greeting]
+
+  - id: capital-of-france
+    prompt: "Echo: Paris"
+    expected: "Paris"
+    tags: [factual]
+
+  - id: case-insensitive-yes
+    prompt: "Echo: Yes"
+    expected: "yes"
+    tags: [normalization]
+    scorer:
+      type: exact_match
+      case_sensitive: false
