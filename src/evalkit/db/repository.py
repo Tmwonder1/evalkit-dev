@@ -237,6 +237,25 @@ class RunRepository:
             return None
         return _to_run_result(record)
 
+    def get_runs_pair(
+        self,
+        run_a_id: UUID,
+        run_b_id: UUID,
+    ) -> tuple[RunResult | None, RunResult | None]:
+        """Fetch two runs in a single query for efficient diffing."""
+        stmt = (
+            select(RunRecord)
+            .where(RunRecord.id.in_([run_a_id, run_b_id]))
+            .options(
+                selectinload(RunRecord.results).selectinload(ResultRecord.scores),
+                selectinload(RunRecord.results).selectinload(ResultRecord.case),
+            )
+        )
+        with self._session_factory() as session:
+            records = list(session.scalars(stmt).all())
+        by_id = {record.id: _to_run_result(record) for record in records}
+        return by_id.get(run_a_id), by_id.get(run_b_id)
+
     @staticmethod
     def _get_or_create_suite(
         session: Session,
