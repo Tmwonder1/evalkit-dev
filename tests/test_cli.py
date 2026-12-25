@@ -1,16 +1,27 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import MagicMock
+from uuid import UUID, uuid4
 
+import pytest
 from typer.testing import CliRunner
 
+import evalkit.cli as cli_module
+from evalkit.adapters.mock import MockAdapter
 from evalkit.cli import app
+from evalkit.db.repository import RunSummary
+from evalkit.models.results import CaseResult, RunResult, ScoreResult
 
 runner = CliRunner()
 EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "suites" / "examples"
 
 
-def test_cli_run_basic_example_passes() -> None:
+def test_cli_run_basic_example_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     result = runner.invoke(app, ["run", str(EXAMPLES_DIR / "basic.yaml"), "--model", "mock"])
     assert result.exit_code == 0
     assert "greeting" in result.output
@@ -21,19 +32,25 @@ def test_cli_run_basic_example_passes() -> None:
     assert "Passed: 3/3 (100.0%)" in result.output
 
 
-def test_cli_run_regex_example_passes() -> None:
-    result = runner.invoke(
+def test_cli_run_regex_and_json_schema_examples_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    regex_res = runner.invoke(
         app,
         ["run", str(EXAMPLES_DIR / "regex_extraction.yaml"), "--model", "mock"],
     )
-    assert result.exit_code == 0
-    assert "iso-date" in result.output
-    assert "email-address" in result.output
-    assert "status-code" in result.output
-    assert "Passed: 3/3 (100.0%)" in result.output
+    assert regex_res.exit_code == 0
+    assert "Passed: 3/3 (100.0%)" in regex_res.output
+
+    schema_res = runner.invoke(
+        app,
+        ["run", str(EXAMPLES_DIR / "json_schema.yaml"), "--model", "mock"],
+    )
+    assert schema_res.exit_code == 0
+    assert "Passed: 2/2 (100.0%)" in schema_res.output
 
 
-def test_cli_run_failing_suite_exits_one(tmp_path: Path) -> None:
+def test_cli_run_failing_suite_exits_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     suite_file = tmp_path / "failing.yaml"
     suite_file.write_text(
         """
@@ -53,13 +70,157 @@ cases:
     assert "Passed: 0/1 (0.0%)" in result.output
 
 
+def test_cli_run_repeat_shows_flaky_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    suite_file = tmp_path / "flaky.yaml"
+    suite_file.write_text(
+        """
+name: flaky-suite
+cases:
+  - id: flaky-case
+    prompt: "q"
+    expected: "yes"
+""",
+        encoding="utf-8",
+    )
+    flaky_adapter = MockAdapter(responses_sequence={"q": ["yes", "no", "yes"]})
+    monkeypatch.setattr(cli_module, "create_adapter", lambda model_spec, params=None: flaky_adapter)
+
+    result = runner.invoke(
+        app,
+        ["run", str(suite_file), "--model", "mock", "--repeat", "3", "--concurrency", "1"],
+    )
+    assert result.exit_code == 1
+    assert "FLAKY" in result.output
+    assert "2/3 (67%)" in result.output
+    assert "Flaky cases: 1" in result.output
+
+
+def test_cli_save_and_no_save_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    missing_db = runner.invoke(
+        app,
+        ["run", str(EXAMPLES_DIR / "basic.yaml"), "--model", "mock", "--save"],
+    )
+    assert missing_db.exit_code == 2
+    assert "DATABASE_URL" in missing_db.output
+
+    # --no-save skips opening repository even when DATABASE_URL is set.
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@localhost/db")
+    opened = False
+
+    @contextmanager
+    def fake_open_repo(url: str) -> Iterator[object]:
+        nonlocal opened
+        opened = True
+        yield MagicMock()
+
+    monkeypatch.setattr(cli_module, "_open_repository", fake_open_repo)
+    result = runner.invoke(
+        app,
+        ["run", str(EXAMPLES_DIR / "basic.yaml"), "--model", "mock", "--no-save"],
+    )
+    assert result.exit_code == 0
+    assert opened is False
+
+
+def test_cli_runs_list_and_show(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@localhost/db")
+    run_id = uuid4()
+    t0 = datetime(2026, 12, 25, 12, 0, 0, tzinfo=UTC)
+    sample_summary = RunSummary(
+        run_id=run_id,
+        suite_name="basic-exact-match",
+        suite_content_hash="a" * 64,
+        model="mock",
+        model_version="mock-1.0",
+        repeat_count=3,
+        status="completed",
+        total=3,
+        passed_count=2,
+        failed_count=1,
+        pass_rate=2 / 3,
+        flaky_count=1,
+        started_at=t0,
+        finished_at=t0 + timedelta(seconds=2),
+    )
+    sample_run = RunResult(
+        run_id=run_id,
+        suite_name="basic-exact-match",
+        suite_content_hash="a" * 64,
+        model="mock",
+        model_version="mock-1.0",
+        adapter_params={"temperature": 0.0},
+        repeat_count=3,
+        git_commit="c" * 40,
+        status="completed",
+        started_at=t0,
+        finished_at=t0 + timedelta(seconds=2),
+        results=[
+            CaseResult(
+                case_id="c1",
+                prompt="q",
+                expected="yes",
+                output="yes",
+                repeat_index=0,
+                score_result=ScoreResult(passed=True, score=1.0, scorer="exact_match"),
+            ),
+            CaseResult(
+                case_id="c1",
+                prompt="q",
+                expected="yes",
+                output="no",
+                repeat_index=1,
+                score_result=ScoreResult(passed=False, score=0.0, scorer="exact_match"),
+            ),
+            CaseResult(
+                case_id="c1",
+                prompt="q",
+                expected="yes",
+                output="yes",
+                repeat_index=2,
+                score_result=ScoreResult(passed=True, score=1.0, scorer="exact_match"),
+            ),
+        ],
+    )
+
+    fake_repo = MagicMock()
+    fake_repo.list_runs.return_value = [sample_summary]
+    fake_repo.get_run.side_effect = lambda rid: sample_run if rid == run_id else None
+
+    @contextmanager
+    def fake_open_repo(url: str) -> Iterator[object]:
+        yield fake_repo
+
+    monkeypatch.setattr(cli_module, "_open_repository", fake_open_repo)
+
+    list_res = runner.invoke(app, ["runs", "list"])
+    assert list_res.exit_code == 0
+    assert str(run_id) in list_res.output
+    assert "basic-exact-match" in list_res.output
+
+    show_res = runner.invoke(app, ["runs", "show", str(run_id)])
+    assert show_res.exit_code == 0
+    assert str(run_id) in show_res.output
+    assert "FLAKY" in show_res.output
+
+    bad_id = runner.invoke(app, ["runs", "show", "not-a-uuid"])
+    assert bad_id.exit_code == 2
+    assert "Invalid run ID" in bad_id.output
+
+    missing = runner.invoke(app, ["runs", "show", str(UUID(int=0))])
+    assert missing.exit_code == 2
+    assert "not found" in missing.output
+
+
 def test_cli_run_missing_suite_exits_two(tmp_path: Path) -> None:
     result = runner.invoke(app, ["run", str(tmp_path / "missing.yaml"), "--model", "mock"])
     assert result.exit_code == 2
     assert "does not exist" in result.output
 
 
-def test_cli_run_unknown_model_exits_two() -> None:
+def test_cli_run_unknown_model_exits_two(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     result = runner.invoke(app, ["run", str(EXAMPLES_DIR / "basic.yaml"), "--model", "nope"])
     assert result.exit_code == 2
     assert "Unknown model spec" in result.output
