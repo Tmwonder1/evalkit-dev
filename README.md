@@ -132,6 +132,30 @@ evalkit diff <base_run_id> <head_run_id> --format json
 evalkit diff <base_run_id> <head_run_id> --score-threshold 0.05 --pass-rate-threshold 0.05 --fail-on-regression
 ```
 
+#### Statistical comparison (optional)
+
+For high-repeat runs, use a significance test instead of fixed delta thresholds:
+
+```bash
+evalkit diff <base_run_id> <head_run_id> --stat-test fisher --alpha 0.05
+evalkit diff <base_run_id> <head_run_id> --stat-test bootstrap --format json --fail-on-regression
+```
+
+- Fisher uses a two-sided exact test of the pass/fail counts.
+- Bootstrap uses 10,000 reproducibly seeded resamples from pooled repeats under
+  the null hypothesis, comparing mean numeric scores (or pass rates when
+  either run lacks complete numeric scores).
+- Both assume independent repeats. The bootstrap also assumes exchangeability
+  under the null. A significant negative difference is a regression, a
+  significant positive difference an improvement, and otherwise the case is unchanged.
+- The JSON includes per-case `p_value` (null if not tested), test name and alpha.
+  Cases with fewer than two repeats or infrastructure errors are not tested;
+  errors unique to one run still get their own category. Flakiness remains
+  visible in the case metadata.
+- Significance is assessed per case, without across-case multiplicity
+  correction. A nonsignificant result does not establish equivalence.
+  Fixed thresholds remain the default when no test is selected.
+
 #### Example CI Regression Gate
 
 ```yaml
