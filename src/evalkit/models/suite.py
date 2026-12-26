@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -59,6 +59,8 @@ class ScorerConfig(BaseModel):
 
 class TestCase(BaseModel):
     """A single evaluation prompt with its expected output, rubric, schema, or code test."""
+
+    __test__: ClassVar[bool] = False
 
     model_config = ConfigDict(extra="forbid")
 
