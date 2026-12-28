@@ -1,67 +1,149 @@
 # evalkit
 
+**Catch LLM regressions before your users do.** evalkit runs test suites against language models, scores the outputs, stores every run in PostgreSQL, and tells you exactly which cases got better or worse between two runs.
+
+![CI](https://github.com/Tmwonder1/evalkit-dev/actions/workflows/ci.yml/badge.svg)
 ![coverage](https://img.shields.io/badge/coverage-90%25-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
-> *Coverage badge reflects the GitHub Actions CI run (**90%** across `src/evalkit`, including Postgres and Docker integration tests; **83%** locally when those services are unavailable).*
-
-An open-source LLM evaluation and regression-testing tool.
-
-Users define test suites in YAML containing prompts, expected outputs, JSON schemas, weighted rubrics, or sandboxed Python code tests. `evalkit` runs suites asynchronously against one or more LLM adapters, scores outputs with pluggable scorers, repeats cases to surface flakiness, persists runs to PostgreSQL, diffs runs to flag regressions, renders Markdown/HTML reports, and exposes a FastAPI `/v1` service.
-
-See [docs/architecture.md](docs/architecture.md) for the full system diagram, [CHANGELOG.md](CHANGELOG.md) for release notes, and [docs/RELEASING.md](docs/RELEASING.md) for the `v0.1.0` release checklist.
+> *Coverage badge reflects the GitHub Actions CI run (**90%** across `src/evalkit`, including Postgres and Docker sandbox tests; **83%** locally without those services).*
 
 ## Quickstart
 
-### Prerequisites
-- Python 3.12+
-- `uv` (recommended) or `pip`
-- Docker (for PostgreSQL, the API container stack, and sandboxed `code_exec` scoring)
-
-### Local CLI Setup
+No API key or database required to try it with the built-in mock adapter:
 
 ```bash
-uv venv --python 3.12
-uv pip install -e ".[dev]"
+git clone https://github.com/Tmwonder1/evalkit-dev.git && cd evalkit-dev
+pip install -e ".[dev]"
 
-# Or with standard pip:
-# python -m venv .venv
-# .venv/Scripts/activate   # Windows (source .venv/bin/activate on macOS/Linux)
-# pip install -e ".[dev]"
+evalkit run suites/examples/basic.yaml --model mock --repeat 3
 ```
 
-### Start API + PostgreSQL with Docker Compose
+Real output:
+
+```text
+             evalkit — basic-exact-match (mock, repeat=3)
+┌──────────────────────┬────────────┬────────────┬──────────┬────────┐
+│ Case ID              │  Pass Rate │ Mean Score │ Variance │ Flag   │
+├──────────────────────┼────────────┼────────────┼──────────┼────────┤
+│ greeting             │ 3/3 (100%) │       1.00 │   0.0000 │ STABLE │
+│ capital-of-france    │ 3/3 (100%) │       1.00 │   0.0000 │ STABLE │
+│ case-insensitive-yes │ 3/3 (100%) │       1.00 │   0.0000 │ STABLE │
+└──────────────────────┴────────────┴────────────┴──────────┴────────┘
+Passed: 9/9 (100.0%) | Flaky cases: 0
+```
+
+With PostgreSQL and the HTTP API (Docker Compose runs migrations automatically):
 
 ```bash
+export OPENAI_API_KEY="sk-..."   # optional; omit when using --model mock
 docker compose up --build -d
 
-# Verify liveness and DB readiness
 curl -sf http://localhost:8000/health
 curl -sf http://localhost:8000/ready
+
+# Create an API key for /v1/* (stored hashed; printed once)
+docker compose exec api evalkit keys create --name dev
 ```
 
-### Create an API Key (Auth Setup)
-
-Keys are stored as SHA-256 hashes (never plaintext). The raw key is printed once on creation:
+Or run the CLI directly against local Postgres:
 
 ```bash
-# Inside Docker Compose:
-docker compose exec api evalkit keys create --name dev
-
-# Or locally with DATABASE_URL set:
 export DATABASE_URL="postgresql+psycopg://evalkit:evalkit@localhost:5432/evalkit"
-evalkit keys create --name dev
-evalkit keys list
-evalkit keys revoke <key-id-or-prefix>
+alembic upgrade head
+
+evalkit run suites/examples/basic.yaml --model openai:gpt-4o-mini --repeat 3
+evalkit runs list
+evalkit runs show <run_id>
+evalkit diff <base_run_id> <head_run_id> --fail-on-regression
+evalkit report <run_id> --format html --out report.html
 ```
 
-### HTTP Service (API) Quickstart
+## Why
+
+Changing a prompt, a model version, or a temperature setting can quietly break behavior that used to work. Spot-checking doesn't scale, and a single pass/fail run is noisy because model outputs vary. evalkit treats evaluation like regression testing:
+
+- **Reproducible runs:** records suite content hash, model name/version, generation parameters (`temperature`, `max_tokens`, `seed`), and git commit SHA
+- **Repeated attempts per case:** computes pass rate and score variance across repeats and flags flaky cases instead of hiding them
+- **Signal over noise:** diffs classify each case as `regression`, `improvement`, `newly_flaky`, `error_in_one_run`, or `unchanged` against configurable thresholds
+
+## Features
+
+- **YAML test suites:** strict Pydantic v2 schemas (`extra="forbid"`) with prompts, expected outputs, JSON schemas, weighted rubrics, Python code tests, and tags
+- **Pluggable scorers:** `exact_match`, `regex`, `json_schema` (Draft 2020-12), versioned rubric-based `llm_judge`, and sandboxed Python `code_exec`
+- **Hardened Docker sandbox:** model-generated Python runs in a throwaway `python:3.12-slim` container (`--network none`, `--read-only` root FS, non-root `65534:65534`, `--cap-drop ALL`, `no-new-privileges`, CPU/memory/PID caps, wall-clock timeout, 64 KiB output caps)
+- **PostgreSQL persistence:** suites, cases, runs, raw outputs, structured scores, and hashed API keys via SQLAlchemy 2.x and Alembic migrations
+- **Run diffing:** repeat-aware regression detection with `--format table|json` and `--fail-on-regression` for CI gates
+- **CLI and FastAPI `/v1` service:** Typer CLI plus an HTTP API with async background execution, crash recovery, Bearer API-key auth, per-key token-bucket rate limiting, request IDs, and structured JSON logging
+- **Self-contained reports:** Markdown and auto-escaped HTML5 reports (Jinja2, inline CSS, zero external assets)
+
+## Example suite
+
+```yaml
+name: basic-qa
+cases:
+  - id: capital-france
+    prompt: "What is the capital of France? Answer in one word."
+    expected: '^paris\.?$'
+    scorer:
+      type: regex
+      case_sensitive: false
+    tags: [geography, easy]
+
+  - id: add-numbers
+    prompt: "Write a Python function add(a, b) that returns their sum."
+    scorer: code_exec
+    code_test:
+      language: python
+      timeout_seconds: 5.0
+      tests: |
+        from solution import add
+
+        def test_positive():
+            assert add(2, 3) == 5
+    tags: [coding]
+```
+
+## Example diff output
+
+Captured from `diff_runs()` + the CLI table renderer across two 3-repeat mock runs (`basic-qa`):
+
+```text
+Summary: matched=4 | regressions=1 | improvements=1 | newly_flaky=1 | error_in_one_run=0 |
+unchanged=1 | added=0 | removed=0 | mean_score_delta=-0.083
+                                      evalkit — Changed Cases
+┌──────────────┬─────────────┬─────────────┬──────────────┬────────────────────────────────────────┐
+│ Case ID      │ Category    │ Pass A -> B │ Score A -> B │ Reason                                 │
+├──────────────┼─────────────┼─────────────┼──────────────┼────────────────────────────────────────┤
+│ greeting     │ NEWLY_FLAKY │ 100% -> 67% │ 1.00 -> 0.67 │ pass rate became flaky (100% -> 67%)   │
+│ json-extract │ REGRESSION  │  100% -> 0% │ 1.00 -> 0.00 │ pass rate 100% -> 0%; score 1.00 ->    │
+│              │             │             │              │ 0.00 (-1.00)                           │
+│ date-check   │ IMPROVEMENT │  0% -> 100% │ 0.00 -> 1.00 │ pass rate 0% -> 100%; score 0.00 ->    │
+│              │             │             │              │ 1.00 (+1.00)                           │
+└──────────────┴─────────────┴─────────────┴──────────────┴────────────────────────────────────────┘
+```
+
+### CI regression gate
+
+```yaml
+- name: Gate PR on eval regressions
+  env:
+    DATABASE_URL: ${{ secrets.EVALKIT_DATABASE_URL }}
+    OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+  run: |
+    evalkit diff "$BASELINE_RUN_ID" "$CANDIDATE_RUN_ID" \
+      --score-threshold 0.05 \
+      --pass-rate-threshold 0.05 \
+      --fail-on-regression
+```
+
+## HTTP API quickstart
 
 ```bash
 export EVALKIT_API_KEY="ek_..."
 
-# 1. Start a run asynchronously (202 Accepted)
+# Start a run asynchronously (202 Accepted)
 RUN_ID=$(curl -sf -X POST http://localhost:8000/v1/runs \
   -H "Authorization: Bearer $EVALKIT_API_KEY" \
   -H "Content-Type: application/json" \
@@ -77,115 +159,59 @@ RUN_ID=$(curl -sf -X POST http://localhost:8000/v1/runs \
     }
   }' | python -c "import sys, json; print(json.load(sys.stdin)['run_id'])")
 
-# 2. Poll run status until succeeded/failed/cancelled
-curl -sf "http://localhost:8000/v1/runs/$RUN_ID" \
-  -H "Authorization: Bearer $EVALKIT_API_KEY"
-
-# 3. List runs with filters and pagination
-curl -sf "http://localhost:8000/v1/runs?suite=smoke&model=mock&status=succeeded&limit=20&offset=0" \
-  -H "Authorization: Bearer $EVALKIT_API_KEY"
-
-# 4. Paginate per-case results
-curl -sf "http://localhost:8000/v1/runs/$RUN_ID/results?limit=50&offset=0" \
-  -H "Authorization: Bearer $EVALKIT_API_KEY"
-
-# 5. Fetch self-contained HTML or Markdown report
-curl -sf "http://localhost:8000/v1/runs/$RUN_ID/report?format=html" \
-  -H "Authorization: Bearer $EVALKIT_API_KEY" -o report.html
-
-# 6. Diff two runs (exact parity with evalkit diff --format json)
-curl -sf "http://localhost:8000/v1/diff?base=$BASE_RUN_ID&head=$RUN_ID" \
-  -H "Authorization: Bearer $EVALKIT_API_KEY"
-
-# 7. Cancel an in-flight run
-curl -sf -X POST "http://localhost:8000/v1/runs/$RUN_ID/cancel" \
-  -H "Authorization: Bearer $EVALKIT_API_KEY"
+curl -sf "http://localhost:8000/v1/runs/$RUN_ID" -H "Authorization: Bearer $EVALKIT_API_KEY"
+curl -sf "http://localhost:8000/v1/runs?suite=smoke&limit=20&offset=0" -H "Authorization: Bearer $EVALKIT_API_KEY"
+curl -sf "http://localhost:8000/v1/runs/$RUN_ID/results?limit=50&offset=0" -H "Authorization: Bearer $EVALKIT_API_KEY"
+curl -sf "http://localhost:8000/v1/runs/$RUN_ID/report?format=html" -H "Authorization: Bearer $EVALKIT_API_KEY" -o report.html
+curl -sf "http://localhost:8000/v1/diff?base=$BASE_RUN_ID&head=$RUN_ID" -H "Authorization: Bearer $EVALKIT_API_KEY"
+curl -sf -X POST "http://localhost:8000/v1/runs/$RUN_ID/cancel" -H "Authorization: Bearer $EVALKIT_API_KEY"
 ```
 
-### CLI Usage
+## Architecture
 
-```bash
-# Deterministic local run (no API key required)
-evalkit run suites/examples/basic.yaml --model mock
-evalkit run suites/examples/json_schema.yaml --model mock
-evalkit run suites/examples/basic.yaml --model mock --repeat 3
-
-# Sandboxed Python code execution (requires Docker daemon)
-docker pull python:3.12-slim
-evalkit run suites/examples/coding_python.yaml --model mock
-
-# Save/skip PostgreSQL persistence (auto-saves when DATABASE_URL is set)
-evalkit run suites/examples/basic.yaml --model mock --save
-evalkit run suites/examples/basic.yaml --model mock --no-save
-
-# Inspect stored runs
-evalkit runs list
-evalkit runs show <run_id>
-
-# Generate Markdown or self-contained HTML reports
-evalkit report <run_id> --format html --out report.html
-evalkit report <run_id> --format md --base <baseline_run_id> --out report.md
-
-# Diff runs and gate CI on regressions
-evalkit diff <base_run_id> <head_run_id> --format table
-evalkit diff <base_run_id> <head_run_id> --format json
-evalkit diff <base_run_id> <head_run_id> --score-threshold 0.05 --pass-rate-threshold 0.05 --fail-on-regression
+```text
+CLI / FastAPI -> SuiteRunner (async, retries, repeats) -> Model adapters
+                      |
+                      +-> Scorers -> Docker sandbox (for code_exec)
+                      |
+                  RunRepository -> PostgreSQL
 ```
 
-#### Example CI Regression Gate
+See [docs/architecture.md](docs/architecture.md) for the full Mermaid diagram, [CHANGELOG.md](CHANGELOG.md) for release notes, and [docs/RELEASING.md](docs/RELEASING.md) for the `v0.1.0` release checklist.
 
-```yaml
-- name: Gate PR on eval regressions
-  env:
-    DATABASE_URL: ${{ secrets.EVALKIT_DATABASE_URL }}
-    OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-  run: |
-    evalkit diff "$BASELINE_RUN_ID" "$CANDIDATE_RUN_ID" \
-      --score-threshold 0.05 \
-      --pass-rate-threshold 0.05 \
-      --fail-on-regression
-```
+## Design decisions
 
-Exit codes: `0` on success (or no regressions), `1` when cases fail/error (or regressions exist with `--fail-on-regression`), `2` for invalid inputs, missing `DATABASE_URL`, unknown IDs, or adapter errors.
+- **PostgreSQL over SQLite:** concurrent runs, JSONB flexibility for `adapter_params`/`code_test`, and indexed run history for diffs.
+- **Reproducibility first:** each run records the suite content hash, model name/version, generation parameters, and git commit SHA.
+- **Repeats over single shots:** diffs compare pass rates and mean scores against configurable fixed deltas (`0.05` default) instead of single outputs, so jitter isn't reported as a regression.
+- **Untrusted by default:** model output is never interpolated into shell commands, HTML reports are Jinja2 auto-escaped with zero external assets, and `code_exec` runs in throwaway locked-down Docker containers.
+- **Thin API, shared core:** FastAPI reuses `RunRepository`, `ApiKeyRepository`, `SuiteRunner`, `diff_runs`, and report generators directly (`run_in_threadpool` for sync `psycopg` v3), avoiding duplicated SQL or scoring logic.
+- **Explicit error states:** judge timeouts, refusals, and malformed JSON return `scoring_error` (`score=None`); code extraction and container failures return distinct `no_code_found`, `timeout`, `oom`, and `sandbox_error` statuses rather than silent zeros.
+- **Lean adapters & retries:** `OpenAIAdapter` uses `httpx` directly and a small custom exponential-backoff helper so HTTP retry classification and tests stay simple and dependency-light.
 
-## Code-Execution Sandbox
+## Known limitations
 
-`code_exec` extracts Python code from model output (`python`/`py`/`python3` fences, untagged fences, or valid unfenced statements) and runs it inside a throwaway `python:3.12-slim` Docker container with `--network none`, `--read-only` root FS, `--tmpfs /tmp:rw,noexec,nosuid,size=64m`, `--user 65534:65534`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`, CPU/memory/PID caps, wall-clock timeout with forced `docker rm -f`, 64 KiB output caps, and zero `shell=True` or command interpolation.
+- **Single-process background worker:** API runs execute as in-process `asyncio` tasks and cannot resume across restarts (startup recovery marks stuck `running`/`queued` runs as `failed` with a clear reason). See issue [#8](https://github.com/Tmwonder1/evalkit-dev/issues/8).
+- **In-memory rate limiting:** the per-key token bucket resets on restart and is not shared across multiple API replicas. See issue [#9](https://github.com/Tmwonder1/evalkit-dev/issues/9).
+- **Offset pagination:** deep offsets on `GET /v1/runs` and `GET /v1/runs/{id}/results` scan preceding rows on large tables. See issue [#10](https://github.com/Tmwonder1/evalkit-dev/issues/10).
+- **Container isolation boundary:** the `code_exec` sandbox uses standard Docker containers sharing the host Linux kernel; it is **not** a substitute for a VM/microVM (gVisor, Kata, Firecracker) on hostile multi-tenant workloads.
+- **Python-only sandbox:** `code_exec` currently supports only Python. See issue [#6](https://github.com/Tmwonder1/evalkit-dev/issues/6).
+- **Single-tenant API keys & fixed diff thresholds:** no multi-user accounts/RBAC, and diffs use fixed deltas (`0.05`) rather than statistical significance tests. See issue [#7](https://github.com/Tmwonder1/evalkit-dev/issues/7).
 
-### Sandbox Limitations
+## Roadmap
 
-Standard Docker containers share the host Linux kernel and do **not** provide a hardware VM boundary (use gVisor, Kata Containers, or Firecracker microVMs for hostile multi-tenant workloads). They also do not defend against CPU/cache side channels, Docker runtime vulnerabilities, or disk/memory exhaustion if excessively high limits or concurrency are configured.
+Planned work is tracked in [GitHub issues](https://github.com/Tmwonder1/evalkit-dev/issues) and the `v0.2.0` label.
 
-## Development Checks
+## Contributing
+
+Issues labeled `good first issue` are a good place to start. Before opening a PR, run:
 
 ```bash
 ruff check .
 mypy src
-pytest --cov=evalkit --cov-report=term-missing
+pytest
 ```
 
-## Design Decisions
+## License
 
-- **Packaging & layout:** `src/evalkit` layout with `hatchling`, strict `mypy` targeting Python 3.12, and `ruff` linting (`E`, `F`, `I`, `UP`, `B`, `SIM`, `RUF`).
-- **Strict Pydantic schemas:** `Suite`, `TestCase`, and `ScorerConfig` set `extra="forbid"` so YAML typos fail fast with field-path errors.
-- **`httpx` OpenAI-compatible adapter vs. provider SDK:** Lean dependencies, full control over HTTP status classification for our own retry layer, and compatibility with OpenAI, OpenRouter, Ollama, and vLLM.
-- **Async scorer interface with structured context:** `Scorer.score(case, response)` receives the full `TestCase` and `ModelResponse`, fitting `exact_match`, `regex`, `json_schema`, `llm_judge`, and `code_exec` uniformly.
-- **Custom async retry helper vs. `tenacity`:** Small typed helper with jitter and injectable `sleep` for deterministic backoff tests.
-- **Full raw outputs & `JSONB` config:** `results.raw_output` is stored as unbounded PostgreSQL `TEXT` so historical runs can be re-scored; `adapter_params` and `code_test` use `JSONB` to evolve without repeated migrations.
-- **Judge retries & `scoring_error` semantics:** Only transient adapter errors are retried; malformed JSON, refusals, out-of-range scores, and exhausted timeouts emit explicit `status="scoring_error"` with `score=None`.
-- **Docker CLI (`create_subprocess_exec`) vs. Docker SDK:** Zero extra dependencies, native async timeout cancellation, exact 1:1 security flags, and clean `docker inspect` + `docker rm -f` lifecycle without `shell=True`.
-- **One throwaway container per attempt vs. reused pool:** Guarantees zero cross-case state leakage or lingering processes.
-- **Fixed delta regression threshold (`0.05`) vs. statistical tests:** Small eval repeat counts (`N = 1..5`) lack statistical power; fixed deltas are transparent and predictable in CI.
-- **In-process `asyncio` worker vs. external queue:** Keeps v0.1.0 deployment to API + Postgres only, while isolating lifecycle behind `RunWorker` so a queue backend (Celery/RQ/Arq) can replace it later.
-- **Sync SQLAlchemy (`psycopg` v3) via threadpool vs. async DB driver in FastAPI:** Reuses `RunRepository` and `ApiKeyRepository` directly via `run_in_threadpool` with zero duplicated SQL/ORM code and a single driver across CLI, Alembic, and API.
-- **Offset vs. cursor pagination:** Simple for `curl`/CLI consumers and provides exact `total` counts; cursor pagination can be added if run counts reach millions.
-- **Hashed API keys & in-memory token bucket:** Keys use `SHA-256` + `hmac.compare_digest` (`ek_...`, never stored in plaintext). Rate limiting uses a per-key in-process token bucket that must move to Redis for multi-replica deployments.
-- **Self-contained escaped HTML reports:** Jinja2 `autoescape=True` with inline CSS and zero external assets prevents XSS from malicious model outputs and works completely offline.
-
-## Known Limitations
-
-- **Single-process worker:** In-flight API runs live in one process's memory and cannot resume after a crash (startup recovery marks stuck `running`/`queued` runs as `failed` with a clear reason).
-- **In-memory rate limiting:** Token buckets are not shared across multiple API replicas (requires Redis to scale horizontally).
-- **Offset pagination:** Deep offsets scan preceding rows on very large tables.
-- **Single-tenant API keys:** No multi-user accounts, RBAC, or per-key suite scoping.
-- **Python-only sandbox:** Only Python is supported in `code_exec`, and standard Docker containers share the host Linux kernel (see Sandbox Limitations above).
+MIT
