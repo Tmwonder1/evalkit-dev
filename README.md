@@ -60,6 +60,16 @@ evalkit diff <base_run_id> <head_run_id> --fail-on-regression
 evalkit report <run_id> --format html --out report.html
 ```
 
+### Anthropic models
+
+Set `ANTHROPIC_API_KEY` in your environment to use the [Messages API](https://platform.claude.com/docs/en/api/messages/create). Use `anthropic` (defaults to `claude-haiku-4-5`) or `anthropic:<model>` for either `--model` or `--judge-model`.
+
+```bash
+evalkit run suites/examples/basic.yaml --model anthropic:claude-haiku-4-5 --max-tokens 256
+```
+
+The adapter defaults to 1,024 output tokens. It sends `--temperature` only when specified and omits `--seed`, which the Messages API does not support.
+
 ## Why
 
 Changing a prompt, a model version, or a temperature setting can quietly break behavior that used to work. Spot-checking doesn't scale, and a single pass/fail run is noisy because model outputs vary. evalkit treats evaluation like regression testing:

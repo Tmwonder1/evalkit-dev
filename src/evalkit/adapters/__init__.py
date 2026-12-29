@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from evalkit.adapters.anthropic import AnthropicAdapter
 from evalkit.adapters.base import (
     AdapterError,
     ModelAdapter,
@@ -24,9 +25,17 @@ def create_adapter(
       - ``"mock"``
       - ``"openai"`` (uses default model)
       - ``"openai:<model>"``
+      - ``"anthropic"`` or ``"anthropic:<model>"``
     """
     if model_spec == "mock":
         return MockAdapter(params=params)
+    if model_spec == "anthropic":
+        return AnthropicAdapter(params=params)
+    if model_spec.startswith("anthropic:"):
+        model_name = model_spec.removeprefix("anthropic:").strip()
+        if not model_name:
+            raise NonRetryableAdapterError("Model name after 'anthropic:' cannot be empty")
+        return AnthropicAdapter(model=model_name, params=params)
     if model_spec == "openai":
         return OpenAIAdapter(model=DEFAULT_MODEL, params=params)
     if model_spec.startswith("openai:"):
@@ -35,12 +44,13 @@ def create_adapter(
             raise NonRetryableAdapterError("Model name after 'openai:' cannot be empty")
         return OpenAIAdapter(model=model_name, params=params)
     raise NonRetryableAdapterError(
-        f"Unknown model spec '{model_spec}'. Expected 'mock', 'openai', or 'openai:<model>'."
+        f"Unknown model spec '{model_spec}'. Expected mock, openai[:model], or anthropic[:model]."
     )
 
 
 __all__ = [
     "AdapterError",
+    "AnthropicAdapter",
     "MockAdapter",
     "ModelAdapter",
     "NonRetryableAdapterError",
