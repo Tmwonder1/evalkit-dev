@@ -195,7 +195,7 @@ def run(
     suite_path: Annotated[Path, typer.Argument(help="Path to a YAML evaluation suite.")],
     model: Annotated[
         str,
-        typer.Option("--model", "-m", help="Model spec: 'mock', 'openai', or 'openai:<model>'."),
+        typer.Option("--model", "-m", help="Model: mock, openai[:model], or anthropic[:model]."),
     ] = "mock",
     judge_model: Annotated[
         str | None,
