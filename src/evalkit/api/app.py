@@ -19,6 +19,7 @@ from starlette.concurrency import run_in_threadpool
 
 from evalkit import __version__
 from evalkit.adapters import create_adapter
+from evalkit.api.cursors import ResultCursor, RunCursor
 from evalkit.api.logging import configure_json_logging
 from evalkit.api.rate_limit import TokenBucketLimiter
 from evalkit.api.schemas import (
@@ -97,15 +98,17 @@ class RunStore(Protocol):
         status: str | None = None,
         started_after: datetime | None = None,
         started_before: datetime | None = None,
+        after: tuple[datetime, UUID] | None = None,
     ) -> tuple[list[RunSummary], int]: ...
 
-    def list_run_results_paginated(
+    def list_positioned_results(
         self,
         run_id: UUID,
         *,
         limit: int = 50,
         offset: int = 0,
-    ) -> tuple[list[CaseResult], int] | None: ...
+        after: tuple[int, int] | None = None,
+    ) -> tuple[list[tuple[int, CaseResult]], int] | None: ...
 
     def get_latest_suite_by_name(self, name: str) -> Suite | None: ...
     def get_run(self, run_id: UUID) -> RunResult | None: ...
@@ -338,15 +341,18 @@ def create_app(
         _key: Annotated[ApiKeyInfo, Depends(require_api_key)],
         limit: Annotated[int, Query(ge=1, le=200)] = 20,
         offset: Annotated[int, Query(ge=0)] = 0,
+        cursor: Annotated[str | None, Query(max_length=256)] = None,
         suite: str | None = None,
         model: str | None = None,
         run_status: Annotated[str | None, Query(alias="status")] = None,
         started_after: datetime | None = None,
         started_before: datetime | None = None,
     ) -> PaginatedRunsResponse:
+        boundary = RunCursor.decode(cursor, offset) if cursor is not None else None
         items, total = await run_in_threadpool(
             run_repo.list_runs_paginated,
-            limit=limit,
+            after=(boundary.started_at, boundary.run_id) if boundary else None,
+            limit=limit + 1,
             offset=offset,
             suite_name=suite,
             model=model,
@@ -354,7 +360,13 @@ def create_app(
             started_after=started_after,
             started_before=started_before,
         )
-        return PaginatedRunsResponse(items=items, total=total, limit=limit, offset=offset)
+        next_cursor = None
+        if len(items) > limit:
+            last = items[limit - 1]
+            next_cursor = RunCursor(started_at=last.started_at, run_id=last.run_id).encode()
+        return PaginatedRunsResponse(
+            items=items[:limit], total=total, limit=limit, offset=offset, next_cursor=next_cursor
+        )
 
     @app.get("/v1/runs/{run_id}", response_model=RunDetailResponse, tags=["runs"])
     async def get_run(
@@ -372,17 +384,34 @@ def create_app(
         _key: Annotated[ApiKeyInfo, Depends(require_api_key)],
         limit: Annotated[int, Query(ge=1, le=500)] = 50,
         offset: Annotated[int, Query(ge=0)] = 0,
+        cursor: Annotated[str | None, Query(max_length=256)] = None,
     ) -> PaginatedResultsResponse:
+        boundary = ResultCursor.decode(cursor, offset) if cursor is not None else None
+        if boundary and boundary.run_id != run_id:
+            raise HTTPException(422, "Cursor belongs to a different run")
         result = await run_in_threadpool(
-            run_repo.list_run_results_paginated,
+            run_repo.list_positioned_results,
             run_id,
-            limit=limit,
+            after=(boundary.position, boundary.repeat_index) if boundary else None,
+            limit=limit + 1,
             offset=offset,
         )
         if result is None:
             raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found")
-        items, total = result
-        return PaginatedResultsResponse(items=items, total=total, limit=limit, offset=offset)
+        rows, total = result
+        next_cursor = None
+        if len(rows) > limit:
+            position, last = rows[limit - 1]
+            next_cursor = ResultCursor(
+                run_id=run_id, position=position, repeat_index=last.repeat_index
+            ).encode()
+        return PaginatedResultsResponse(
+            items=[item for _, item in rows[:limit]],
+            total=total,
+            limit=limit,
+            offset=offset,
+            next_cursor=next_cursor,
+        )
 
     @app.post("/v1/runs/{run_id}/cancel", response_model=CancelRunResponse, tags=["runs"])
     async def cancel_run(

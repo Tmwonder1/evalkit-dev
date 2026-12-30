@@ -121,21 +121,23 @@ class RunDetailResponse(BaseModel):
 
 
 class PaginatedRunsResponse(BaseModel):
-    """Offset-paginated list of evaluation run summaries."""
+    """Paginated list of evaluation run summaries."""
 
     items: list[RunSummary]
     total: int
     limit: int
     offset: int
+    next_cursor: str | None = None
 
 
 class PaginatedResultsResponse(BaseModel):
-    """Offset-paginated list of per-case results for a run."""
+    """Paginated list of per-case results for a run."""
 
     items: list[CaseResult]
     total: int
     limit: int
     offset: int
+    next_cursor: str | None = None
 
 
 class CancelRunResponse(BaseModel):

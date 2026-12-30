@@ -145,6 +145,7 @@ class InMemoryRunRepo:
         status: str | None = None,
         started_after: datetime | None = None,
         started_before: datetime | None = None,
+        after: tuple[datetime, UUID] | None = None,
     ) -> tuple[list[RunSummary], int]:
         items = list(self.runs.values())
         if suite_name is not None:
@@ -157,8 +158,10 @@ class InMemoryRunRepo:
             items = [r for r in items if r.started_at >= started_after]
         if started_before is not None:
             items = [r for r in items if r.started_at <= started_before]
-        items.sort(key=lambda r: r.started_at, reverse=True)
+        items.sort(key=lambda r: (r.started_at, r.run_id), reverse=True)
         total = len(items)
+        if after is not None:
+            items = [r for r in items if (r.started_at, r.run_id) < after]
         page = items[offset : offset + limit]
         summaries = [
             RunSummary(
@@ -182,18 +185,24 @@ class InMemoryRunRepo:
         ]
         return summaries, total
 
-    def list_run_results_paginated(
+    def list_positioned_results(
         self,
         run_id: UUID,
         *,
         limit: int = 50,
         offset: int = 0,
-    ) -> tuple[list[CaseResult], int] | None:
+        after: tuple[int, int] | None = None,
+    ) -> tuple[list[tuple[int, CaseResult]], int] | None:
         run = self.runs.get(run_id)
         if run is None:
             return None
         total = len(run.results)
-        return run.results[offset : offset + limit], total
+        positions = {case.id: i for i, case in enumerate(self.suites[run.suite_name].cases)}
+        rows = [(positions[r.case_id], r) for r in run.results]
+        rows.sort(key=lambda row: (row[0], row[1].repeat_index))
+        if after is not None:
+            rows = [(pos, r) for pos, r in rows if (pos, r.repeat_index) > after]
+        return rows[offset : offset + limit], total
 
     def get_latest_suite_by_name(self, name: str) -> Suite | None:
         return self.suites.get(name)
@@ -359,6 +368,20 @@ def test_run_lifecycle_pagination_filters_diff_and_reports() -> None:
         assert results_page.json()["total"] == 4
         assert len(results_page.json()["items"]) == 2
 
+        token = results_page.json()["next_cursor"]
+        assert token
+        last = client.get(
+            f"/v1/runs/{run_a_id}/results", params={"cursor": token}, headers=headers
+        ).json()
+        assert last["total"] == 4
+        assert [(r["case_id"], r["repeat_index"]) for r in last["items"]] == [("c2", 1)]
+        assert last["next_cursor"] is None
+        wrong_run = client.get(
+            f"/v1/runs/{run_b_id}/results", params={"cursor": token}, headers=headers
+        )
+        assert wrong_run.status_code == 422
+        assert client.get("/v1/runs", params={"cursor": token}, headers=headers).status_code == 422
+
         # /v1/diff parity with core diff_runs()
         diff_resp = client.get(f"/v1/diff?base={run_a_id}&head={run_b_id}", headers=headers)
         assert diff_resp.status_code == 200
@@ -462,3 +485,47 @@ def test_json_log_formatter_excludes_secrets_and_prompts() -> None:
     assert parsed["status_code"] == 200
     assert "SUPER_SECRET_PROMPT" not in rendered
     assert "ek_SECRET_KEY" not in rendered
+
+
+def test_run_cursor_handles_ties_filters_and_inserts() -> None:
+    repo = InMemoryRunRepo()
+    keys = InMemoryApiKeyRepo()
+    key, _ = keys.add_key("pagination")
+    timestamp = datetime.now(UTC)
+    for i in (1, 3, 2, 4):
+        rid = UUID(int=i)
+        repo.runs[rid] = RunResult(
+            run_id=rid,
+            suite_name="test",
+            model="mock" if i != 2 else "other",
+            started_at=timestamp,
+            results=[],
+        )
+
+    with TestClient(create_app(run_repo=repo, api_key_repo=keys)) as client:
+        client.headers["Authorization"] = f"Bearer {key}"
+        path = "/v1/runs"
+        first = client.get(path, params={"model": "mock", "limit": 1}).json()
+        assert first["total"] == 3
+        assert first["items"][0]["run_id"] == str(UUID(int=4))
+        token = first["next_cursor"]
+        assert token
+
+        # An insert ahead of the boundary must not shift the next page.
+        repo.runs[UUID(int=5)] = repo.runs[UUID(int=4)].model_copy(update={"run_id": UUID(int=5)})
+        page = client.get(path, params={"model": "mock", "cursor": token, "limit": 2}).json()
+        assert [item["run_id"] for item in page["items"]] == [str(UUID(int=i)) for i in (3, 1)]
+        assert page["total"] == 4
+        assert page["next_cursor"] is None
+        assert client.get(path, params={"model": "missing"}).json()["next_cursor"] is None
+
+        for params in (
+            {"cursor": ""},
+            {"cursor": "!"},
+            {"cursor": "e30="},
+            {"cursor": token, "offset": 1},
+        ):
+            bad = client.get(path, params=params)
+            assert bad.status_code == 422
+            assert bad.json()["error"]["code"] == "validation_error"
+        assert client.get(f"{path}/{rid}/results", params={"cursor": token}).status_code == 422

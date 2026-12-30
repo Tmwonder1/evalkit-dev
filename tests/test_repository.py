@@ -4,6 +4,7 @@ import ast
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 from alembic import command
@@ -12,6 +13,7 @@ from sqlalchemy import func, select, text
 
 from evalkit.db import (
     ApiKeyRepository,
+    ResultRecord,
     RunRepository,
     SuiteRecord,
     create_db_engine,
@@ -255,3 +257,71 @@ def test_api_key_and_lifecycle_repository_roundtrip(pg_repo: RunRepository) -> N
     assert recovered is not None
     assert recovered.status == "failed"
     assert recovered.status_reason is not None
+
+
+def test_cursor_pages_preserve_ties_and_sparse_case_positions(pg_repo: RunRepository) -> None:
+    suite = Suite(
+        name="pagination",
+        cases=[TestCase(id=key, prompt=key, expected="ok") for key in ("z", "gap", "a")],
+    )
+    start = datetime.now(UTC)
+
+    def save(i: int) -> None:
+        run = RunResult(
+            run_id=UUID(int=i),
+            suite_name=suite.name,
+            model="mock",
+            started_at=start,
+            repeat_count=2,
+            results=[
+                CaseResult(
+                    case_id=key,
+                    prompt=key,
+                    expected="ok",
+                    output="ok",
+                    repeat_index=repeat,
+                    score_result=None,
+                )
+                for key, repeat in [("a", 0), ("z", 0)]
+            ],
+        )
+        pg_repo.save_run(suite, run)
+
+    save(1)
+    save(2)
+    page, total = pg_repo.list_runs_paginated(limit=1)
+    assert total == 2 and page[0].run_id == UUID(int=2)
+    save(3)
+    remaining, total = pg_repo.list_runs_paginated(after=(page[0].started_at, page[0].run_id))
+    assert total == 3
+    assert [r.run_id for r in remaining] == [UUID(int=1)]
+
+    run_id = page[0].run_id
+    first = pg_repo.list_positioned_results(run_id, limit=1)
+    assert first is not None
+    ((position, result),) = first[0]
+    assert (position, result.repeat_index) == (0, 0)
+
+    # A repeat inserted after the boundary must appear before the next case.
+    with pg_repo._session_factory() as session, session.begin():
+        original = session.scalars(
+            select(ResultRecord).where(ResultRecord.run_id == run_id, ResultRecord.case_key == "z")
+        ).one()
+        session.add(
+            ResultRecord(
+                run_id=run_id,
+                case_id=original.case_id,
+                case_key="z",
+                repeat_index=1,
+                raw_prompt="z",
+            )
+        )
+
+    results = pg_repo.list_positioned_results(run_id, after=(position, result.repeat_index))
+    assert results is not None
+    rows, total = results
+    assert total == 3
+    assert [(pos, r.case_id, r.repeat_index) for pos, r in rows] == [(0, "z", 1), (2, "a", 0)]
+    assert pg_repo.list_run_results_paginated(run_id, offset=1) == ([r for _, r in rows], 3)
+    assert pg_repo.list_positioned_results(run_id, after=(2, 0)) == ([], 3)
+    assert pg_repo.list_positioned_results(UUID(int=4)) is None
