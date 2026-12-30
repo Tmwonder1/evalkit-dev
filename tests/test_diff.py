@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from typing import cast
 from uuid import uuid4
 
 import pytest
 
-from evalkit.diff import diff_runs
+from evalkit.diff import StatTest, diff_runs
 from evalkit.models.results import CaseResult, RunResult, ScoreResult, ScoreStatus
 
 
@@ -189,3 +190,63 @@ def test_diff_stabilized_flaky_case_is_improvement() -> None:
     )
     diff = diff_runs(run_a, run_b)
     assert diff.cases[0].category == "improvement"
+
+
+def _distribution(passed: int, repeats: int) -> RunResult:
+    return _run(
+        [
+            _case_result("c1", passed=i < passed, score=float(i < passed), repeat_index=i)
+            for i in range(repeats)
+        ],
+        repeat_count=repeats,
+    )
+
+
+@pytest.mark.parametrize("method", ["fisher", "bootstrap"])
+def test_statistical_diff_distinguishes_noise_and_regression(method: str) -> None:
+    test = cast(StatTest, method)
+    baseline = _distribution(16, 20)
+    noisy = _distribution(14, 20)
+    regressed = _distribution(2, 20)
+    assert diff_runs(baseline, noisy).cases[0].category == "regression"
+    noise_case = diff_runs(baseline, noisy, stat_test=test).cases[0]
+    assert noise_case.category == "unchanged"
+    assert noise_case.p_value is not None and noise_case.p_value > 0.05
+    regression = diff_runs(baseline, regressed, stat_test=test)
+    case = regression.cases[0]
+    assert case.category == "regression"
+    assert case.p_value is not None and case.p_value < 0.05
+    assert regression.has_regressions
+    assert diff_runs(regressed, baseline, stat_test=test).cases[0].category == "improvement"
+    assert diff_runs(baseline, regressed, stat_test=test).cases[0].p_value == case.p_value
+
+
+def test_fisher_known_two_sided_probability() -> None:
+    a, b = _distribution(1, 10), _distribution(9, 14)
+    case = diff_runs(a, b, stat_test="fisher").cases[0]
+    assert case.p_value == pytest.approx(0.01287797207503763, rel=1e-6)
+    assert diff_runs(a, b, stat_test="fisher", alpha=0.001).cases[0].category == "unchanged"
+
+
+def test_bootstrap_detects_score_only_drop() -> None:
+    a = _run([_case_result("c1", passed=True, score=0.9, repeat_index=i) for i in range(10)])
+    b = _run([_case_result("c1", passed=True, score=0.7, repeat_index=i) for i in range(10)])
+    assert diff_runs(a, b, stat_test="fisher").cases[0].category == "unchanged"
+    assert diff_runs(a, b, stat_test="bootstrap").cases[0].category == "regression"
+
+
+@pytest.mark.parametrize("alpha", [0, 1, float("nan")])
+def test_invalid_alpha(alpha: float) -> None:
+    a = _distribution(2, 2)
+    with pytest.raises(ValueError, match="alpha"):
+        diff_runs(a, a, stat_test="fisher", alpha=alpha)
+
+
+def test_statistical_diff_with_insufficient_repeats_or_errors() -> None:
+    a = _distribution(1, 1)
+    assert diff_runs(a, a, stat_test="fisher").cases[0].p_value is None
+    b = _run([_case_result("c1", passed=False, score=None, error="unavailable")])
+    case = diff_runs(a, b, stat_test="bootstrap").cases[0]
+    assert case.category == "error_in_one_run"
+    assert case.p_value is None
+    assert diff_runs(a, a).cases[0].p_value is None

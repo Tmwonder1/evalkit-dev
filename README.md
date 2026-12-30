@@ -66,7 +66,7 @@ Changing a prompt, a model version, or a temperature setting can quietly break b
 
 - **Reproducible runs:** records suite content hash, model name/version, generation parameters (`temperature`, `max_tokens`, `seed`), and git commit SHA
 - **Repeated attempts per case:** computes pass rate and score variance across repeats and flags flaky cases instead of hiding them
-- **Signal over noise:** diffs classify each case as `regression`, `improvement`, `newly_flaky`, `error_in_one_run`, or `unchanged` against configurable thresholds
+- **Signal over noise:** diffs classify each case as `regression`, `improvement`, `newly_flaky`, `error_in_one_run`, or `unchanged` using configurable thresholds by default or optional statistical tests
 
 ## Features
 
@@ -123,6 +123,30 @@ unchanged=1 | added=0 | removed=0 | mean_score_delta=-0.083
 │              │             │             │              │ 1.00 (+1.00)                           │
 └──────────────┴─────────────┴─────────────┴──────────────┴────────────────────────────────────────┘
 ```
+
+### Statistical comparison (optional)
+
+For high-repeat runs, use a significance test instead of fixed delta thresholds:
+
+```bash
+evalkit diff <base_run_id> <head_run_id> --stat-test fisher --alpha 0.05
+evalkit diff <base_run_id> <head_run_id> --stat-test bootstrap --format json --fail-on-regression
+```
+
+- Fisher uses a two-sided exact test of the pass/fail counts.
+- Bootstrap uses 10,000 reproducibly seeded resamples from pooled repeats under
+  the null hypothesis, comparing mean numeric scores (or pass rates when
+  either run lacks complete numeric scores).
+- Both assume independent repeats. The bootstrap also assumes exchangeability
+  under the null. A significant negative difference is a regression, a
+  significant positive difference an improvement, and otherwise the case is unchanged.
+- The JSON includes per-case `p_value` (null if not tested), test name and alpha.
+  Cases with fewer than two repeats or infrastructure errors are not tested;
+  errors unique to one run still get their own category. Flakiness remains
+  visible in the case metadata.
+- Significance is assessed per case, without across-case multiplicity
+  correction. A nonsignificant result does not establish equivalence.
+  Fixed thresholds remain the default when no test is selected.
 
 ### CI regression gate
 
@@ -183,7 +207,7 @@ See [docs/architecture.md](docs/architecture.md) for the full Mermaid diagram, [
 
 - **PostgreSQL over SQLite:** concurrent runs, JSONB flexibility for `adapter_params`/`code_test`, and indexed run history for diffs.
 - **Reproducibility first:** each run records the suite content hash, model name/version, generation parameters, and git commit SHA.
-- **Repeats over single shots:** diffs compare pass rates and mean scores against configurable fixed deltas (`0.05` default) instead of single outputs, so jitter isn't reported as a regression.
+- **Repeats over single shots:** diffs compare pass rates and mean scores against configurable fixed deltas (`0.05` default) or an optional significance test instead of single outputs, so jitter isn't reported as a regression.
 - **Untrusted by default:** model output is never interpolated into shell commands, HTML reports are Jinja2 auto-escaped with zero external assets, and `code_exec` runs in throwaway locked-down Docker containers.
 - **Thin API, shared core:** FastAPI reuses `RunRepository`, `ApiKeyRepository`, `SuiteRunner`, `diff_runs`, and report generators directly (`run_in_threadpool` for sync `psycopg` v3), avoiding duplicated SQL or scoring logic.
 - **Explicit error states:** judge timeouts, refusals, and malformed JSON return `scoring_error` (`score=None`); code extraction and container failures return distinct `no_code_found`, `timeout`, `oom`, and `sandbox_error` statuses rather than silent zeros.
@@ -196,7 +220,7 @@ See [docs/architecture.md](docs/architecture.md) for the full Mermaid diagram, [
 - **Offset pagination:** deep offsets on `GET /v1/runs` and `GET /v1/runs/{id}/results` scan preceding rows on large tables. See issue [#10](https://github.com/Tmwonder1/evalkit-dev/issues/10).
 - **Container isolation boundary:** the `code_exec` sandbox uses standard Docker containers sharing the host Linux kernel; it is **not** a substitute for a VM/microVM (gVisor, Kata, Firecracker) on hostile multi-tenant workloads.
 - **Python-only sandbox:** `code_exec` currently supports only Python. See issue [#6](https://github.com/Tmwonder1/evalkit-dev/issues/6).
-- **Single-tenant API keys & fixed diff thresholds:** no multi-user accounts/RBAC, and diffs use fixed deltas (`0.05`) rather than statistical significance tests. See issue [#7](https://github.com/Tmwonder1/evalkit-dev/issues/7).
+- **Single-tenant API keys:** no multi-user accounts/RBAC.
 
 ## Roadmap
 

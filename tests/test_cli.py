@@ -293,6 +293,19 @@ def test_cli_diff_table_json_and_fail_on_regression(monkeypatch: pytest.MonkeyPa
     parsed = json.loads(json_res.output)
     assert parsed["summary"]["regressions"] == 1
 
+    # Statistical mode must not flag a one-repeat comparison as significant.
+    stat_res = runner.invoke(
+        app, ["diff", str(id_a), str(id_b), "--stat-test", "fisher",
+              "--format", "json", "--fail-on-regression"]
+    )
+    assert stat_res.exit_code == 0
+    stat_data = json.loads(stat_res.output)
+    assert stat_data["stat_test"] == "fisher"
+    assert stat_data["cases"][0]["p_value"] is None
+    assert stat_data["summary"]["regressions"] == 0
+    for args in (["--stat-test", "unknown"], ["--alpha", "1"]):
+        assert runner.invoke(app, ["diff", str(id_a), str(id_b), *args]).exit_code == 2
+
     bad_fmt = runner.invoke(app, ["diff", str(id_a), str(id_b), "--format", "xml"])
     assert bad_fmt.exit_code == 2
 

@@ -20,9 +20,11 @@ from evalkit.db import (
     create_session_factory,
 )
 from evalkit.diff import (
+    DEFAULT_ALPHA,
     DEFAULT_PASS_RATE_THRESHOLD,
     DEFAULT_SCORE_THRESHOLD,
     RunDiff,
+    StatTest,
     diff_runs,
 )
 from evalkit.loader import SuiteLoadError, load_suite
@@ -392,12 +394,17 @@ def _render_diff_table(console: Console, run_diff: RunDiff) -> None:
     if run_diff.removed_cases:
         console.print(f"[red]Removed cases:[/red] {', '.join(run_diff.removed_cases)}")
 
-    changed = [case for case in run_diff.cases if case.category != "unchanged"]
+    if run_diff.stat_test is not None:
+        console.print(f"Statistical test: {run_diff.stat_test} (alpha={run_diff.alpha})")
+        changed = run_diff.cases
+    else:
+        changed = [case for case in run_diff.cases if case.category != "unchanged"]
     if not changed:
         console.print("No changed cases.")
         return
 
-    table = Table(title="evalkit — Changed Cases")
+    title = "evalkit — Statistical Comparison" if run_diff.stat_test else "evalkit — Changed Cases"
+    table = Table(title=title)
     table.add_column("Case ID", style="cyan", no_wrap=True)
     table.add_column("Category", no_wrap=True)
     table.add_column("Pass A -> B", justify="right", no_wrap=True)
@@ -451,8 +458,28 @@ def diff(
             help="Minimum pass rate delta to classify as regression/improvement.",
         ),
     ] = DEFAULT_PASS_RATE_THRESHOLD,
+    stat_test: Annotated[
+        str | None,
+        typer.Option("--stat-test", help="Optional significance test: fisher or bootstrap."),
+    ] = None,
+    alpha: Annotated[
+        float,
+        typer.Option("--alpha", help="Significance level (strictly between 0 and 1)."),
+    ] = DEFAULT_ALPHA,
 ) -> None:
     """Compare two stored runs to flag regressions, improvements, and flakiness."""
+    selected_test: StatTest | None = None
+    if stat_test == "fisher":
+        selected_test = "fisher"
+    elif stat_test == "bootstrap":
+        selected_test = "bootstrap"
+    elif stat_test is not None:
+        Console(stderr=True).print("Error: --stat-test must be fisher or bootstrap.")
+        raise typer.Exit(code=2)
+    if not 0 < alpha < 1:
+        Console(stderr=True).print("Error: --alpha must be strictly between 0 and 1.")
+        raise typer.Exit(code=2)
+
     if output_format not in {"table", "json"}:
         Console(stderr=True).print(
             f"[bold red]Error:[/bold red] Invalid format '{output_format}'. "
@@ -483,6 +510,8 @@ def diff(
         result_b,
         score_threshold=score_threshold,
         pass_rate_threshold=pass_rate_threshold,
+        stat_test=selected_test,
+        alpha=alpha,
     )
 
     if output_format == "json":
