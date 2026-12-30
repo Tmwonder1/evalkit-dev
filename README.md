@@ -167,6 +167,25 @@ curl -sf "http://localhost:8000/v1/diff?base=$BASE_RUN_ID&head=$RUN_ID" -H "Auth
 curl -sf -X POST "http://localhost:8000/v1/runs/$RUN_ID/cancel" -H "Authorization: Bearer $EVALKIT_API_KEY"
 ```
 
+### Paging through runs and results
+
+Both list endpoints return `next_cursor`. Pass it as `cursor` on the next request
+with the same filters. Stop when `next_cursor` is `null`. This example uses `jq`.
+
+```bash
+runs="http://localhost:8000/v1/runs"
+auth="Authorization: Bearer $EVALKIT_API_KEY"
+cursor=$(curl -sf "$runs?suite=smoke&limit=20" -H "$auth" | jq -r '.next_cursor // empty')
+if [ -n "$cursor" ]; then
+  curl -sfG "$runs?suite=smoke&limit=20" -H "$auth" --data-urlencode "cursor=$cursor"
+fi
+```
+
+Runs sort newest first, breaking ties by descending run ID. Results sort by case
+position and repeat index. New rows before the cursor won't shift subsequent pages.
+`total` counts all matching rows at request time, so it may change between requests.
+You can still use `offset`, but combining a nonzero offset with a cursor returns HTTP 422.
+
 ## Architecture
 
 ```text
@@ -193,7 +212,6 @@ See [docs/architecture.md](docs/architecture.md) for the full Mermaid diagram, [
 
 - **Single-process background worker:** API runs execute as in-process `asyncio` tasks and cannot resume across restarts (startup recovery marks stuck `running`/`queued` runs as `failed` with a clear reason). See issue [#8](https://github.com/Tmwonder1/evalkit-dev/issues/8).
 - **In-memory rate limiting:** the per-key token bucket resets on restart and is not shared across multiple API replicas. See issue [#9](https://github.com/Tmwonder1/evalkit-dev/issues/9).
-- **Offset pagination:** deep offsets on `GET /v1/runs` and `GET /v1/runs/{id}/results` scan preceding rows on large tables. See issue [#10](https://github.com/Tmwonder1/evalkit-dev/issues/10).
 - **Container isolation boundary:** the `code_exec` sandbox uses standard Docker containers sharing the host Linux kernel; it is **not** a substitute for a VM/microVM (gVisor, Kata, Firecracker) on hostile multi-tenant workloads.
 - **Python-only sandbox:** `code_exec` currently supports only Python. See issue [#6](https://github.com/Tmwonder1/evalkit-dev/issues/6).
 - **Single-tenant API keys & fixed diff thresholds:** no multi-user accounts/RBAC, and diffs use fixed deltas (`0.05`) rather than statistical significance tests. See issue [#7](https://github.com/Tmwonder1/evalkit-dev/issues/7).

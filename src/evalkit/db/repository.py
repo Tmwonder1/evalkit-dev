@@ -8,7 +8,7 @@ from typing import Any, cast
 from uuid import UUID
 
 from pydantic import BaseModel
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, text, tuple_, update
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
 from evalkit.db.models import CaseRecord, ResultRecord, RunRecord, ScoreRecord, SuiteRecord
@@ -356,6 +356,7 @@ class RunRepository:
         status: str | None = None,
         started_after: datetime | None = None,
         started_before: datetime | None = None,
+        after: tuple[datetime, UUID] | None = None,
     ) -> tuple[list[RunSummary], int]:
         """Return filtered, paginated run summaries and total matching count."""
         filters: list[Any] = []
@@ -371,6 +372,8 @@ class RunRepository:
             filters.append(RunRecord.started_at <= started_before)
 
         count_stmt = select(func.count()).select_from(RunRecord).where(*filters)
+        if after is not None:
+            filters.append(tuple_(RunRecord.started_at, RunRecord.id) < after)
         data_stmt = (
             select(RunRecord)
             .where(*filters)
@@ -378,8 +381,8 @@ class RunRepository:
                 selectinload(RunRecord.results).selectinload(ResultRecord.scores),
                 selectinload(RunRecord.results).selectinload(ResultRecord.case),
             )
-            .order_by(RunRecord.started_at.desc())
-            .offset(offset)
+            .order_by(RunRecord.started_at.desc(), RunRecord.id.desc())
+            .offset(offset or None)
             .limit(limit)
         )
 
@@ -396,7 +399,22 @@ class RunRepository:
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[CaseResult], int] | None:
-        """Return paginated CaseResults for a run, or None if the run does not exist."""
+        """Return the original offset-based result page without case positions."""
+        page = self.list_positioned_results(run_id, limit=limit, offset=offset)
+        if page is None:
+            return None
+        rows, total = page
+        return [result for _, result in rows], total
+
+    def list_positioned_results(
+        self,
+        run_id: UUID,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        after: tuple[int, int] | None = None,
+    ) -> tuple[list[tuple[int, CaseResult]], int] | None:
+        """Keep the actual suite positions for paging, even if some cases have no results."""
         with self._session_factory() as session:
             exists = session.scalar(select(RunRecord.id).where(RunRecord.id == run_id))
             if exists is None:
@@ -419,12 +437,14 @@ class RunRepository:
                     selectinload(ResultRecord.case),
                 )
                 .order_by(CaseRecord.position, ResultRecord.repeat_index)
-                .offset(offset)
+                .offset(offset or None)
                 .limit(limit)
             )
+            if after is not None:
+                stmt = stmt.where(tuple_(CaseRecord.position, ResultRecord.repeat_index) > after)
             records = list(session.scalars(stmt).all())
 
-        return [_to_case_result(record) for record in records], total
+        return [(record.case.position, _to_case_result(record)) for record in records], total
 
     def get_latest_suite_by_name(self, name: str) -> Suite | None:
         """Load the most recently stored suite snapshot matching ``name``."""
